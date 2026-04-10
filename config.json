@@ -9,10 +9,6 @@
       "api": "https://caiji.maotaizy.cc/api.php/provide/vod",
       "name": "影剧资源"
     },
-    "niuniu": {
-      "api": "https://api.niuniuzy.me/api.php/provide/vod",
-      "name": "牛牛资源"
-    },
     "douban": {
       "api": "https://caiji.dbzy5.com/api.php/provide/vod",
       "name": "豆瓣资源"
@@ -90,8 +86,8 @@
       "name": "CK资源"
     },
     "AV3": {
-      "api": "https://www.xiangjiaozyw.com/api.php/provide/vod/",
-      "name": "香蕉资源"
+      "api": "https://jkunzyapi.com/api.php/provide/vod",
+      "name": "jkun资源"
     },
     "AV4": {
       "api": "https://hsckzy888.com/api.php/provide/vod",
@@ -124,10 +120,6 @@
     "AV11": {
       "api": "https://Naixxzy.com/api.php/provide/vod",
       "name": "AV-奶香香"
-    },
-    "AV12": {
-      "api": "https://xzybb1.com/api.php/provide/vod",
-      "name": "幸福资源"
     },
     "AV13": {
       "api": "https://ckbh1.xyz/api.php/provide/vod/",
