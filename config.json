@@ -97,10 +97,6 @@
       "api": "https://hsckzy888.com/api.php/provide/vod",
       "name": "仓库资源"
     },
-    "AV5": {
-      "api": "https://api.bwzyz.com/api.php/provide/vod",
-      "name": "百万资源"
-    },
     "AV6": {
       "api": "https://api.xgbbk8.com/api.php/provide/vod",
       "name": "杏花资源"
