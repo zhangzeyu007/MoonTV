@@ -8,13 +8,13 @@ export const runtime = 'edge';
 // OrionTV 兼容接口
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
-  const query = searchParams.get('q');
+  const query = searchParams.get('wd');
   const resourceId = searchParams.get('resourceId');
 
   if (!query || !resourceId) {
     const cacheTime = await getCacheTime();
     return NextResponse.json(
-      { result: null, error: '缺少必要参数: q 或 resourceId' },
+      { result: null, error: '缺少必要参数: wd 或 resourceId' },
       {
         headers: {
           'Cache-Control': `public, max-age=${cacheTime}`,

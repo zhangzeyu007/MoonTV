@@ -103,10 +103,12 @@ export class RefreshCleanupManager {
     options?: AddEventListenerOptions
   ): void {
     const key = `${target.constructor.name}_${type}`;
-    if (!this.state.eventListeners.has(key)) {
-      this.state.eventListeners.set(key, []);
+    let listeners = this.state.eventListeners.get(key);
+    if (!listeners) {
+      listeners = [];
+      this.state.eventListeners.set(key, listeners);
     }
-    this.state.eventListeners.get(key)!.push({
+    listeners.push({
       target,
       type,
       listener,
@@ -340,7 +342,8 @@ export class RefreshCleanupManager {
 
       // 清理播放器中的HLS实例
       try {
-        const player = (window as any).artPlayerInstance;
+        const player =
+          (window as any).dPlayerInstance || (window as any).artPlayerInstance;
         if (player?.video?.hls) {
           const hls = player.video.hls;
           if (typeof hls.stopLoad === 'function') {
@@ -374,6 +377,7 @@ export class RefreshCleanupManager {
     try {
       if (typeof window !== 'undefined') {
         // 清理全局播放器引用
+        (window as any).dPlayerInstance = null;
         (window as any).artPlayerInstance = null;
 
         // 清理测试函数

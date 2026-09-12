@@ -753,7 +753,7 @@ function SearchPageClient() {
 
       // 构建搜索URL
       const urlParams = new URLSearchParams();
-      urlParams.append('q', query.trim());
+      urlParams.append('wd', query.trim());
 
       // 如果不是聚合模式且有选择的资源，添加资源参数
       if (
@@ -839,7 +839,7 @@ function SearchPageClient() {
         const trimmedQuery = query.trim();
         if (trimmedQuery) {
           // 更新URL参数（不触发页面刷新）
-          const newUrl = `/search?q=${encodeURIComponent(trimmedQuery)}`;
+          const newUrl = `/search?wd=${encodeURIComponent(trimmedQuery)}`;
           window.history.replaceState({}, '', newUrl);
 
           // 执行搜索
@@ -871,7 +871,7 @@ function SearchPageClient() {
       setIsLoading(true);
       setShowResults(true);
 
-      router.push(`/search?q=${encodeURIComponent(trimmed)}`);
+      router.push(`/search?wd=${encodeURIComponent(trimmed)}`);
       // 直接发请求
       fetchSearchResults(trimmed);
 
@@ -922,7 +922,7 @@ function SearchPageClient() {
       setHasRestoredState(false);
 
       setSearchQuery(item);
-      router.push(`/search?q=${encodeURIComponent(item.trim())}`);
+      router.push(`/search?wd=${encodeURIComponent(item.trim())}`);
       // 保存当前状态，确保返回时能正确恢复
       setTimeout(() => {
         saveSearchState();
@@ -1002,7 +1002,7 @@ function SearchPageClient() {
     // 初始化搜索状态
     const initializeSearchState = async () => {
       const savedState = restoreSearchState();
-      const urlQuery = searchParams.get('q');
+      const urlQuery = searchParams.get('wd');
       const isBackNavigation = detectNavigationBack();
 
       if (isBackNavigation && savedState) {
@@ -1908,14 +1908,14 @@ function SearchPageClient() {
 
   useEffect(() => {
     // 当搜索参数变化时更新搜索状态
-    const query = searchParams.get('q');
+    const query = searchParams.get('wd');
 
     // 检查是否是从详情页返回
     const isBackFromDetail = detectNavigationBack();
 
     // 只有在以下情况才更新搜索框值：
     // 1. 从详情页返回且URL参数与当前搜索词不同
-    // 2. 用户主动导航到带查询参数的URL（如直接访问/search?q=xxx）
+    // 2. 用户主动导航到带查询参数的URL（如直接访问/search?wd=xxx）
     // 3. 应用初始化时有URL查询参数
     const shouldUpdateSearchBox =
       (isBackFromDetail && query !== searchQuery) || // 从详情页返回

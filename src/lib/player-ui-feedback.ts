@@ -147,11 +147,18 @@ export function notifyUser(
   try {
     // 尝试使用播放器的 notice API
     if (typeof window !== 'undefined') {
-      const player = (window as any).artPlayerInstance;
-      if (player?.notice && typeof player.notice.show === 'function') {
-        player.notice.show(message, duration);
-        console.log(`📢 [${type.toUpperCase()}] ${message}`);
-        return;
+      const player =
+        (window as any).dPlayerInstance || (window as any).artPlayerInstance;
+      if (player) {
+        if (typeof player.notice === 'function') {
+          player.notice(message, duration);
+          console.log(`📢 [${type.toUpperCase()}] ${message}`);
+          return;
+        } else if (player.notice && typeof player.notice.show === 'function') {
+          player.notice.show(message, duration);
+          console.log(`📢 [${type.toUpperCase()}] ${message}`);
+          return;
+        }
       }
     }
 
@@ -450,7 +457,9 @@ export function showFatalError(config: EnhancedFatalErrorConfig): void {
   document.head.appendChild(style);
 
   // 替换播放器容器或添加到 body
-  const container = document.querySelector('.artplayer-app');
+  const container =
+    document.querySelector('.dplayer') ||
+    document.querySelector('.artplayer-app');
   if (container) {
     container.innerHTML = '';
     container.appendChild(errorPage);

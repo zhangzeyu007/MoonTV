@@ -131,15 +131,35 @@ export class SourceSwitchExecutor {
     }
 
     try {
+      const video = this.player.video as HTMLVideoElement | undefined;
       const context: SwitchContext = {
         currentSource: null, // 需要外部提供
         targetSource: null, // 需要外部提供
-        currentTime: this.player.currentTime || 0,
-        volume: this.player.volume || 0.7,
-        playbackRate: this.player.playbackRate || 1,
-        paused: this.player.paused !== false,
+        currentTime:
+          typeof this.player.currentTime === 'number'
+            ? this.player.currentTime
+            : video?.currentTime || 0,
+        volume:
+          typeof this.player.volume === 'number'
+            ? this.player.volume
+            : video?.volume ?? 0.7,
+        playbackRate:
+          typeof this.player.playbackRate === 'number'
+            ? this.player.playbackRate
+            : video?.playbackRate || 1,
+        paused:
+          this.player.paused !== undefined
+            ? this.player.paused
+            : video
+            ? video.paused
+            : true,
         reason: '', // 需要外部提供
-        muted: this.player.muted || false,
+        muted:
+          this.player.muted !== undefined
+            ? this.player.muted
+            : video
+            ? video.muted
+            : false,
       };
 
       // 捕获字幕状态
@@ -175,7 +195,13 @@ export class SourceSwitchExecutor {
 
       // 恢复播放时间
       if (context.currentTime > 0) {
-        this.player.currentTime = context.currentTime;
+        if (typeof this.player.seek === 'function') {
+          this.player.seek(context.currentTime);
+        } else if (this.player.video) {
+          this.player.video.currentTime = context.currentTime;
+        } else {
+          this.player.currentTime = context.currentTime;
+        }
         console.log(
           `[SourceSwitchExecutor] 恢复播放时间: ${context.currentTime}秒`
         );
@@ -183,13 +209,25 @@ export class SourceSwitchExecutor {
 
       // 恢复音量
       if (typeof context.volume === 'number') {
-        this.player.volume = context.volume;
+        if (typeof this.player.volume === 'function') {
+          this.player.volume(context.volume, true, true);
+        } else if (this.player.video) {
+          this.player.video.volume = context.volume;
+        } else {
+          this.player.volume = context.volume;
+        }
         console.log(`[SourceSwitchExecutor] 恢复音量: ${context.volume}`);
       }
 
       // 恢复播放速率
       if (context.playbackRate) {
-        this.player.playbackRate = context.playbackRate;
+        if (typeof this.player.speed === 'function') {
+          this.player.speed(context.playbackRate);
+        } else if (this.player.video) {
+          this.player.video.playbackRate = context.playbackRate;
+        } else {
+          this.player.playbackRate = context.playbackRate;
+        }
         console.log(
           `[SourceSwitchExecutor] 恢复播放速率: ${context.playbackRate}x`
         );
@@ -197,13 +235,20 @@ export class SourceSwitchExecutor {
 
       // 恢复静音状态
       if (context.muted !== undefined) {
-        this.player.muted = context.muted;
+        if (this.player.video) {
+          this.player.video.muted = context.muted;
+        } else {
+          this.player.muted = context.muted;
+        }
       }
 
       // 恢复字幕
       if (context.subtitles?.enabled && this.player.subtitle) {
         this.player.subtitle.show = true;
-        if (context.subtitles.track !== undefined) {
+        if (
+          context.subtitles.track !== undefined &&
+          typeof this.player.subtitle.switch === 'function'
+        ) {
           this.player.subtitle.switch(context.subtitles.track);
         }
       }
@@ -228,12 +273,16 @@ export class SourceSwitchExecutor {
     if (!this.player) return;
 
     try {
-      const notice = (this.player as any).notice;
-      if (notice && typeof notice.show === 'function') {
-        // 根据类型设置显示时间
-        const duration =
-          type === 'success' ? 2000 : type === 'error' ? 4000 : 3000;
-        notice.show(message, duration);
+      const duration =
+        type === 'success' ? 2000 : type === 'error' ? 4000 : 3000;
+
+      if (typeof this.player.notice === 'function') {
+        this.player.notice(message, duration);
+      } else if (
+        this.player.notice &&
+        typeof this.player.notice.show === 'function'
+      ) {
+        this.player.notice.show(message, duration);
       } else {
         // 降级到控制台
         console.log(`[SourceSwitchExecutor] ${type.toUpperCase()}: ${message}`);
@@ -291,7 +340,7 @@ export class SourceSwitchExecutor {
           return;
         }
 
-        const targetUrl = validation.url!;
+        const targetUrl = validation.url ?? '';
 
         // 2. 记录验证成功的URL
         console.log(`[SourceSwitchExecutor] URL验证通过: ${targetUrl}`, {
@@ -307,8 +356,12 @@ export class SourceSwitchExecutor {
         }, this.SWITCH_TIMEOUT);
 
         // 4. 执行切换
-        if (typeof this.player.switchUrl === 'function') {
+        if (typeof this.player.switchVideo === 'function') {
+          this.player.switchVideo({ url: targetUrl });
+        } else if (typeof this.player.switchUrl === 'function') {
           this.player.switchUrl(targetUrl);
+        } else if (this.player.video) {
+          this.player.video.src = targetUrl;
         } else {
           this.player.url = targetUrl;
         }

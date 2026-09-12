@@ -25,15 +25,22 @@ export default function ContinueWatching({ className }: ContinueWatchingProps) {
 
   // 处理播放记录数据更新的函数
   const updatePlayRecords = (allRecords: Record<string, PlayRecord>) => {
-    // 将记录转换为数组并根据 save_time 由近到远排序
-    const recordsArray = Object.entries(allRecords).map(([key, record]) => ({
-      ...record,
-      key,
-    }));
+    if (!allRecords || typeof allRecords !== 'object') {
+      setPlayRecords([]);
+      return;
+    }
+
+    // 将记录转换为数组并过滤无效项，根据 save_time 由近到远排序
+    const recordsArray = Object.entries(allRecords)
+      .filter(([_, record]) => Boolean(record && record.title))
+      .map(([key, record]) => ({
+        ...record,
+        key,
+      }));
 
     // 按 save_time 降序排序（最新的在前面）
     const sortedRecords = recordsArray.sort(
-      (a, b) => b.save_time - a.save_time
+      (a, b) => (b.save_time || 0) - (a.save_time || 0)
     );
 
     setPlayRecords(sortedRecords);
@@ -75,13 +82,21 @@ export default function ContinueWatching({ className }: ContinueWatchingProps) {
 
   // 计算播放进度百分比
   const getProgress = (record: PlayRecord) => {
-    if (record.total_time === 0) return 0;
-    return (record.play_time / record.total_time) * 100;
+    if (!record.total_time || record.total_time <= 0) return 0;
+    return Math.min(
+      100,
+      Math.max(0, (record.play_time / record.total_time) * 100)
+    );
   };
 
   // 从 key 中解析 source 和 id
   const parseKey = (key: string) => {
-    const [source, id] = key.split('+');
+    const plusIndex = key.indexOf('+');
+    if (plusIndex === -1) {
+      return { source: '', id: key };
+    }
+    const source = key.slice(0, plusIndex);
+    const id = key.slice(plusIndex + 1);
     return { source, id };
   };
 

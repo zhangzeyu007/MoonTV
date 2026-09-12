@@ -231,7 +231,9 @@ export class PlayerRecoveryManager {
 
       // 5. 清理 DOM 引用
       try {
-        const container = document.querySelector('.artplayer-app');
+        const container =
+          document.querySelector('.dplayer') ||
+          document.querySelector('.artplayer-app');
         if (container) {
           while (container.firstChild) {
             container.removeChild(container.firstChild);
@@ -244,10 +246,8 @@ export class PlayerRecoveryManager {
 
       // 6. 清理全局引用
       try {
-        if (
-          typeof window !== 'undefined' &&
-          (window as any).artPlayerInstance
-        ) {
+        if (typeof window !== 'undefined') {
+          (window as any).dPlayerInstance = null;
           (window as any).artPlayerInstance = null;
           console.log('✅ 已清理全局引用');
         }
@@ -282,20 +282,20 @@ export class PlayerRecoveryManager {
         container.removeChild(container.firstChild);
       }
 
-      // 3. 动态导入 Artplayer
-      let Artplayer: any = null;
+      // 3. 动态导入 DPlayer
+      let DPlayer: any = null;
       if (typeof window !== 'undefined') {
         // eslint-disable-next-line @typescript-eslint/no-var-requires
-        const mod = require('artplayer');
-        Artplayer = mod.default || mod;
+        const mod = require('dplayer');
+        DPlayer = mod.default || mod;
       }
 
-      if (!Artplayer) {
-        throw new Error('无法加载 Artplayer');
+      if (!DPlayer) {
+        throw new Error('无法加载 DPlayer');
       }
 
-      // 4. 创建新的 Artplayer 实例
-      const newPlayer = new Artplayer({
+      // 4. 创建新的 DPlayer 实例
+      const newPlayer = new DPlayer({
         ...options,
         container: container,
       });
@@ -308,6 +308,7 @@ export class PlayerRecoveryManager {
 
       // 7. 保存全局引用
       if (typeof window !== 'undefined') {
+        (window as any).dPlayerInstance = newPlayer;
         (window as any).artPlayerInstance = newPlayer;
       }
 
@@ -384,22 +385,34 @@ export class PlayerRecoveryManager {
         reject(new Error('播放器初始化超时'));
       }, timeout);
 
-      const onReady = () => {
+      const cleanup = () => {
         clearTimeout(timeoutId);
-        player.off('ready', onReady);
-        player.off('error', onError);
+        if (typeof player.off === 'function') {
+          player.off('canplay', onReady);
+          player.off('loadedmetadata', onReady);
+          player.off('ready', onReady);
+          player.off('error', onError);
+        }
+      };
+
+      const onReady = () => {
+        cleanup();
         resolve();
       };
 
       const onError = (error: any) => {
-        clearTimeout(timeoutId);
-        player.off('ready', onReady);
-        player.off('error', onError);
+        cleanup();
         reject(error);
       };
 
-      player.on('ready', onReady);
-      player.on('error', onError);
+      if (typeof player.on === 'function') {
+        player.on('canplay', onReady);
+        player.on('loadedmetadata', onReady);
+        player.on('ready', onReady);
+        player.on('error', onError);
+      } else {
+        resolve();
+      }
     });
   }
 

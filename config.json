@@ -5,17 +5,9 @@
       "api": "http://caiji.dyttzyapi.com/api.php/provide/vod",
       "name": "电影天堂资源"
     },
-    "yingju": {
-      "api": "https://caiji.maotaizy.cc/api.php/provide/vod",
-      "name": "影剧资源"
-    },
     "douban": {
       "api": "https://caiji.dbzy5.com/api.php/provide/vod",
       "name": "豆瓣资源"
-    },
-    "suoni": {
-      "api": "https://suoniapi.com/api.php/provide/vod",
-      "name": "索尼资源"
     },
     "maoyan": {
       "api": "https://api.maoyanapi.top/api.php/provide/vod",
@@ -25,9 +17,13 @@
       "api": "https://bfzyapi.com/api.php/provide/vod",
       "name": "暴风资源"
     },
-    "yaya": {
-      "api": "https://cj.yayazy.net/api.php/provide/vod",
-      "name": "鸭鸭资源"
+    "xinlang": {
+      "api": "https://api.xinlangapi.com/xinlangapi.php/provide/vod",
+      "name": "新浪资源"
+    },
+    "zuida": {
+      "api": "https://api.zuidapi.com/api.php/provide/vod",
+      "name": "最大资源"
     },
     "ffyzy": {
       "api": "https://caiji.xgzyapi.com/api.php/provide/vod",
@@ -37,14 +33,6 @@
       "api": "https://iqiyizyapi.com/api.php/provide/vod",
       "name": "iqiyi资源"
     },
-    "wolong": {
-      "api": "https://wolongzyw.com/api.php/provide/vod",
-      "name": "卧龙资源"
-    },
-    "ok": {
-      "api": "https://api.okzyw.net/api.php/provide/vod",
-      "name": "ok资源"
-    },
     "jisu": {
       "api": "https://jszyapi.com/api.php/provide/vod",
       "name": "极速资源"
@@ -53,17 +41,13 @@
       "api": "https://api.guangsuapi.com/api.php/provide/vod",
       "name": "光速资源"
     },
+    "hongniu": {
+      "api": "https://www.hongniuzy2.com/api.php/provide/vod",
+      "name": "红牛资源"
+    },
     "yinghua": {
       "api": "https://m3u8.apiyhzy.com/api.php/provide/vod",
       "name": "樱花资源"
-    },
-    "wwzy": {
-      "api": "https://wwzy.tv/api.php/provide/vod",
-      "name": "旺旺短剧"
-    },
-    "ikun": {
-      "api": "https://ikunzyapi.com/api.php/provide/vod",
-      "name": "iKun资源"
     },
     "lzi": {
       "api": "https://cj.lziapi.com/api.php/provide/vod",
@@ -73,17 +57,13 @@
       "api": "http://api.ffzyapi.com/api.php/provide/vod",
       "name": "非凡资源"
     },
-    "kuaiche": {
-      "api": "https://caiji.kuaichezy.org/api.php/provide/vod",
-      "name": "快车"
-    },
     "subo": {
       "api": "https://subocj.com/api.php/provide/vod",
       "name": "速播资源"
     },
     "AV1": {
-      "api": "https://www.xxibaozyw.com/api.php/provide/vod",
-      "name": "细胞资源"
+      "api": "https://json.xingba222.com/api.php/provide/vod",
+      "name": "优优资源"
     },
     "AV2": {
       "api": "https://ckzy.me/api.php/provide/vod",
@@ -92,14 +72,6 @@
     "AV3": {
       "api": "https://jkunzyapi.com/api.php/provide/vod",
       "name": "jkun资源"
-    },
-    "AV4": {
-      "api": "https://hsckzy888.com/api.php/provide/vod",
-      "name": "仓库资源"
-    },
-    "AV6": {
-      "api": "https://api.xgbbk8.com/api.php/provide/vod",
-      "name": "杏花资源"
     },
     "AV7": {
       "api": "https://api.souavzyw.net/api.php/provide/vod",
@@ -122,12 +94,8 @@
       "name": "AV-奶香香"
     },
     "AV12": {
-      "api": "https://json.xingba222.com/api.php/provide/vod",
-      "name": "优优资源"
-    },
-    "AV13": {
-      "api": "https://ckbh1.xyz/api.php/provide/vod",
-      "name": "ck百货"
+      "api": "https://api.xjzyapi.com/provide/vod",
+      "name": "小鸡资源"
     },
     "AV14": {
       "api": "https://jipinvip4.com/api.php/provide/vod",
@@ -136,10 +104,6 @@
     "AV15": {
       "api": "https://155api.com/api.php/provide/vod",
       "name": "155资源"
-    },
-    "AV17": {
-      "api": "https://apiyutu.com/api.php/providedao/vod",
-      "name": "AV-玉兔资源"
     },
     "AV18": {
       "api": "https://thzy1.me/api.php/provide/vod",

@@ -69,6 +69,12 @@ const STORAGE_TYPE = (() => {
   const raw =
     (typeof window !== 'undefined' &&
       (window as any).RUNTIME_CONFIG?.STORAGE_TYPE) ||
+    (process.env.NEXT_PUBLIC_STORAGE_TYPE as
+      | 'localstorage'
+      | 'redis'
+      | 'd1'
+      | 'upstash'
+      | undefined) ||
     (process.env.STORAGE_TYPE as
       | 'localstorage'
       | 'redis'
@@ -468,6 +474,7 @@ export async function savePlayRecord(
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ key, record }),
+        keepalive: true,
       });
 
       if (!res.ok) {

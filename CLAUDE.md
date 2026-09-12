@@ -12,7 +12,7 @@ MoonTV is a cross-platform movie and TV show aggregator player built with Next.j
 - Tailwind CSS 3
 - TypeScript
 - Redis/Upstash/D1 for data storage
-- ArtPlayer and HLS.js for video playback
+- DPlayer and HLS.js for video playback
 
 ## Development Commands
 

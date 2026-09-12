@@ -54,7 +54,15 @@ export async function POST(request: NextRequest) {
     }
 
     // 从key中解析source和id
-    const [source, id] = key.split('+');
+    const plusIndex = key.indexOf('+');
+    if (plusIndex === -1) {
+      return NextResponse.json(
+        { error: 'Invalid key format' },
+        { status: 400 }
+      );
+    }
+    const source = key.slice(0, plusIndex);
+    const id = key.slice(plusIndex + 1);
     if (!source || !id) {
       return NextResponse.json(
         { error: 'Invalid key format' },
@@ -93,7 +101,15 @@ export async function DELETE(request: NextRequest) {
 
     if (key) {
       // 如果提供了 key，删除单条播放记录
-      const [source, id] = key.split('+');
+      const plusIndex = key.indexOf('+');
+      if (plusIndex === -1) {
+        return NextResponse.json(
+          { error: 'Invalid key format' },
+          { status: 400 }
+        );
+      }
+      const source = key.slice(0, plusIndex);
+      const id = key.slice(plusIndex + 1);
       if (!source || !id) {
         return NextResponse.json(
           { error: 'Invalid key format' },

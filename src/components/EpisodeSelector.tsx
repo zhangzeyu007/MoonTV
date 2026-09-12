@@ -658,7 +658,7 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
                     onClick={() => {
                       if (videoTitle) {
                         router.push(
-                          `/search?q=${encodeURIComponent(videoTitle)}`
+                          `/search?wd=${encodeURIComponent(videoTitle)}`
                         );
                       }
                     }}

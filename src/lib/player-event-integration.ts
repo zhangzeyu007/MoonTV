@@ -88,7 +88,8 @@ export function registerPlayerEvent(
   }
 
   // 获取播放器的事件目标（通常是播放器实例本身或其容器）
-  const eventTarget = player.template?.$player || player;
+  const eventTarget =
+    player.template?.$player || player.container || player.video || player;
 
   // 合并配置
   const fullConfig: EventHandlerConfig = {
@@ -106,7 +107,7 @@ export function registerPlayerEvent(
     fullConfig
   );
 
-  // 同时使用播放器的 on 方法注册（Artplayer 特定）
+  // 同时使用播放器的 on 方法注册
   player.on(eventType, handler);
 }
 

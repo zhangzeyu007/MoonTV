@@ -2,13 +2,18 @@
 
 'use client';
 
-let Artplayer: any = null;
+let DPlayer: any = null;
+let Artplayer: any = null; // 兼容别名
 if (typeof window !== 'undefined') {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const mod = require('artplayer');
-  Artplayer = mod.default || mod;
+  const mod = require('dplayer');
+  DPlayer = mod.default || mod;
+  Artplayer = DPlayer;
 }
 import Hls from 'hls.js';
+if (typeof window !== 'undefined') {
+  (window as any).Hls = Hls;
+}
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 
@@ -51,6 +56,10 @@ import {
   shouldResetPlayerEvents,
 } from '@/lib/player-event-integration';
 import { playerHealthMonitor } from '@/lib/player-health-monitor';
+import {
+  attachPlayerProgressEnhancer,
+  formatTime,
+} from '@/lib/player-progress-enhancer';
 import { playerRecoveryManager } from '@/lib/player-recovery-manager';
 import { showFatalError } from '@/lib/player-ui-feedback';
 import { SearchResult } from '@/lib/types';
@@ -430,7 +439,9 @@ function PlayPageClient() {
         networkRetryCountRef.current++;
 
         // 网络离线时暂停播放器以节省带宽
-        if (artPlayerRef.current && !artPlayerRef.current.paused) {
+        const isPaused =
+          artPlayerRef.current?.video?.paused ?? artPlayerRef.current?.paused;
+        if (artPlayerRef.current && !isPaused) {
           console.warn('网络连接丢失，暂停播放');
           artPlayerRef.current.pause();
         }
@@ -443,7 +454,9 @@ function PlayPageClient() {
       networkRetryCountRef.current = 0;
 
       // 网络恢复时尝试恢复播放
-      if (artPlayerRef.current && artPlayerRef.current.paused) {
+      const isPaused =
+        artPlayerRef.current?.video?.paused ?? artPlayerRef.current?.paused;
+      if (artPlayerRef.current && isPaused) {
         setTimeout(() => {
           if (artPlayerRef.current) {
             // 在网络恢复后，先检查HLS状态再尝试播放
@@ -466,7 +479,9 @@ function PlayPageClient() {
       setNetworkStatus('offline');
 
       // 暂停播放器
-      if (artPlayerRef.current && !artPlayerRef.current.paused) {
+      const isPaused =
+        artPlayerRef.current?.video?.paused ?? artPlayerRef.current?.paused;
+      if (artPlayerRef.current && !isPaused) {
         artPlayerRef.current.pause();
       }
 
@@ -498,7 +513,10 @@ function PlayPageClient() {
             networkRetryCountRef.current = 0;
 
             // 尝试恢复播放
-            if (artPlayerRef.current && artPlayerRef.current.paused) {
+            const isPausedNow =
+              artPlayerRef.current?.video?.paused ??
+              artPlayerRef.current?.paused;
+            if (artPlayerRef.current && isPausedNow) {
               setTimeout(() => {
                 if (artPlayerRef.current) {
                   const hls = artPlayerRef.current.video?.hls;
@@ -711,7 +729,9 @@ function PlayPageClient() {
           console.log('网络恢复且质量改善，调整播放策略');
 
           // 如果播放器暂停，尝试恢复播放
-          if (artPlayerRef.current && artPlayerRef.current.paused) {
+          const isPaused =
+            artPlayerRef.current?.video?.paused ?? artPlayerRef.current?.paused;
+          if (artPlayerRef.current && isPaused) {
             setTimeout(() => {
               if (artPlayerRef.current) {
                 const hls = artPlayerRef.current.video?.hls;
@@ -835,6 +855,7 @@ function PlayPageClient() {
 
   const artPlayerRef = useRef<any>(null);
   const artRef = useRef<HTMLDivElement | null>(null);
+  const progressEnhancerRef = useRef<{ destroy: () => void } | null>(null);
 
   // 播放器重建防抖
   const rebuildTimeoutRef = useRef<NodeJS.Timeout | null>(null);
@@ -854,7 +875,7 @@ function PlayPageClient() {
 
   // 源切换状态跟踪
   const triedSourcesRef = useRef<Set<string>>(new Set()); // 已尝试的源
-  const [allSourcesFailed, setAllSourcesFailed] = useState(false); // 所有源都失败了
+  const [_allSourcesFailed, setAllSourcesFailed] = useState(false); // 所有源都失败了
   const currentSourceIndexRef = useRef<number>(0); // 当前尝试的源索引（基于availableSources）
 
   // 播放器控制（全屏 / 音量 / 倍速）
@@ -877,7 +898,11 @@ function PlayPageClient() {
     const p = artPlayerRef.current;
     if (!p) return;
     try {
-      p.fullscreen = !p.fullscreen;
+      if (p.fullScreen && typeof p.fullScreen.toggle === 'function') {
+        p.fullScreen.toggle('browser');
+      } else {
+        p.fullscreen = !p.fullscreen;
+      }
     } catch (e) {
       /* noop */
     }
@@ -887,17 +912,26 @@ function PlayPageClient() {
   const _handleVolumeChange = (delta: number) => {
     const p = artPlayerRef.current;
     if (!p) return;
-    const next = Math.max(0, Math.min(1, (p.volume || 0) + delta));
-    p.volume = next;
+    const currentVol =
+      typeof p.volume === 'number' ? p.volume : p.video?.volume ?? 0.7;
+    const next = Math.max(0, Math.min(1, currentVol + delta));
+    if (typeof p.volume === 'function') {
+      p.volume(next, true, true);
+    } else if (p.video) {
+      p.video.volume = next;
+    } else {
+      p.volume = next;
+    }
     setVolume(next);
     try {
       localStorage.setItem('player_volume', String(next));
     } catch {
       /* noop */
     }
-    const notice = (p as any).notice;
-    if (notice && typeof notice.show === 'function') {
-      notice.show(`音量: ${Math.round(next * 100)}`);
+    if (typeof p.notice === 'function') {
+      p.notice(`音量: ${Math.round(next * 100)}`);
+    } else if (p.notice && typeof p.notice.show === 'function') {
+      p.notice.show(`音量: ${Math.round(next * 100)}`);
     }
   };
 
@@ -909,11 +943,18 @@ function PlayPageClient() {
     );
     const next = speedOptions[(idx + 1) % speedOptions.length];
     try {
-      p.playbackRate = next;
+      if (typeof p.speed === 'function') {
+        p.speed(next);
+      } else if (p.video) {
+        p.video.playbackRate = next;
+      } else {
+        p.playbackRate = next;
+      }
       setPlaybackRate(next);
-      const notice = (p as any).notice;
-      if (notice && typeof notice.show === 'function') {
-        notice.show(`倍速: ${next}x`);
+      if (typeof p.notice === 'function') {
+        p.notice(`倍速: ${next}x`);
+      } else if (p.notice && typeof p.notice.show === 'function') {
+        p.notice.show(`倍速: ${next}x`);
       }
     } catch (e) {
       /* noop */
@@ -1041,7 +1082,13 @@ function PlayPageClient() {
       }
 
       const video = p.video as HTMLVideoElement;
-      const notice = (p as any).notice;
+      const showNotice = (msg: string) => {
+        if (typeof p.notice === 'function') {
+          p.notice(msg);
+        } else if (p.notice && typeof p.notice.show === 'function') {
+          p.notice.show(msg);
+        }
+      };
 
       // 记录调试信息
       console.log('[PiP Toggle] Starting', {
@@ -1064,9 +1111,7 @@ function PlayPageClient() {
         ).webkitSetPresentationMode;
         if (typeof setMode !== 'function') {
           console.error('[PiP] WebKit API not available on this video');
-          if (notice && typeof notice.show === 'function') {
-            notice.show('当前环境不支持画中画');
-          }
+          showNotice('当前环境不支持画中画');
           return;
         }
 
@@ -1078,9 +1123,7 @@ function PlayPageClient() {
             currentReadyState: video.readyState,
             minReadyState,
           });
-          if (notice && typeof notice.show === 'function') {
-            notice.show('视频加载中，请稍后再试');
-          }
+          showNotice('视频加载中，请稍后再试');
           return;
         }
 
@@ -1100,11 +1143,9 @@ function PlayPageClient() {
 
         setMode.call(video, targetMode);
 
-        if (notice && typeof notice.show === 'function') {
-          notice.show(
-            targetMode === 'picture-in-picture' ? '进入画中画' : '退出画中画'
-          );
-        }
+        showNotice(
+          targetMode === 'picture-in-picture' ? '进入画中画' : '退出画中画'
+        );
 
         console.log('[PiP] WebKit toggle completed', {
           duration: Date.now() - startTime,
@@ -1117,9 +1158,7 @@ function PlayPageClient() {
       if (pipApiType === 'standard') {
         if (!document.pictureInPictureEnabled) {
           console.error('[PiP] Standard API not enabled');
-          if (notice && typeof notice.show === 'function') {
-            notice.show('当前浏览器不支持画中画');
-          }
+          showNotice('当前浏览器不支持画中画');
           return;
         }
 
@@ -1132,9 +1171,7 @@ function PlayPageClient() {
 
           await (document as any).exitPictureInPicture?.();
 
-          if (notice && typeof notice.show === 'function') {
-            notice.show('退出画中画');
-          }
+          showNotice('退出画中画');
 
           console.log('[PiP] Standard exit completed', {
             duration: Date.now() - startTime,
@@ -1151,9 +1188,7 @@ function PlayPageClient() {
             minReadyState,
           });
 
-          if (notice && typeof notice.show === 'function') {
-            notice.show('视频加载中，请稍候...');
-          }
+          showNotice('视频加载中，请稍候...');
 
           try {
             await waitForVideoReady(video, {
@@ -1162,9 +1197,7 @@ function PlayPageClient() {
             });
           } catch (waitError) {
             console.error('[PiP] Video ready timeout', waitError);
-            if (notice && typeof notice.show === 'function') {
-              notice.show('视频未就绪，请稍后再试');
-            }
+            showNotice('视频未就绪，请稍后再试');
             return;
           }
         }
@@ -1175,9 +1208,7 @@ function PlayPageClient() {
 
         await (video as any).requestPictureInPicture?.();
 
-        if (notice && typeof notice.show === 'function') {
-          notice.show('进入画中画');
-        }
+        showNotice('进入画中画');
 
         console.log('[PiP] Standard enter completed', {
           duration: Date.now() - startTime,
@@ -1188,9 +1219,7 @@ function PlayPageClient() {
 
       // 不支持画中画
       console.warn('[PiP] Picture-in-picture not supported');
-      if (notice && typeof notice.show === 'function') {
-        notice.show('当前浏览器不支持画中画');
-      }
+      showNotice('当前浏览器不支持画中画');
     } catch (e: any) {
       const duration = Date.now() - startTime;
 
@@ -1237,9 +1266,12 @@ function PlayPageClient() {
 
       // 显示用户友好的错误提示
       const p = artPlayerRef.current as any;
-      const notice = p?.notice;
-      if (notice && typeof notice.show === 'function') {
-        notice.show(errorMessage);
+      if (p) {
+        if (typeof p.notice === 'function') {
+          p.notice(errorMessage);
+        } else if (p.notice?.show) {
+          p.notice.show(errorMessage);
+        }
       }
 
       // 记录错误到控制台（生产环境也保留，便于用户反馈问题）
@@ -1482,7 +1514,7 @@ function PlayPageClient() {
       // 根据搜索词获取全部源信息
       try {
         const response = await fetch(
-          `/api/search?q=${encodeURIComponent(query.trim())}`
+          `/api/search?wd=${encodeURIComponent(query.trim())}`
         );
         if (!response.ok) {
           throw new Error('搜索失败');
@@ -1734,27 +1766,34 @@ function PlayPageClient() {
   }, []);
 
   // 播放记录处理
+  const hasInitializedHistoryRef = useRef(false);
   useEffect(() => {
-    // 仅在初次挂载时检查播放记录
-    const initFromHistory = async () => {
-      if (!currentSource || !currentId) return;
+    if (!currentSource || !currentId || hasInitializedHistoryRef.current)
+      return;
 
+    const initFromHistory = async () => {
       try {
         const allRecords = await getAllPlayRecords();
         const key = generateStorageKey(currentSource, currentId);
         const record = allRecords[key];
 
         if (record) {
+          hasInitializedHistoryRef.current = true;
           const targetIndex = record.index - 1;
           const targetTime = record.play_time;
 
           // 更新当前选集索引
-          if (targetIndex !== currentEpisodeIndex) {
+          if (
+            targetIndex >= 0 &&
+            targetIndex !== currentEpisodeIndexRef.current
+          ) {
             setCurrentEpisodeIndex(targetIndex);
           }
 
           // 保存待恢复的播放进度，待播放器就绪后跳转
-          resumeTimeRef.current = targetTime;
+          if (targetTime > 0) {
+            resumeTimeRef.current = targetTime;
+          }
         }
       } catch (err) {
         console.error('读取播放记录失败:', err);
@@ -1762,7 +1801,7 @@ function PlayPageClient() {
     };
 
     initFromHistory();
-  }, []);
+  }, [currentSource, currentId]);
 
   // 处理换源
   const handleSourceChange = async (
@@ -1776,7 +1815,10 @@ function PlayPageClient() {
       setIsVideoLoading(true);
 
       // 记录当前播放进度（仅在同一集数切换时恢复）
-      const currentPlayTime = artPlayerRef.current?.currentTime || 0;
+      const currentPlayTime =
+        artPlayerRef.current?.video?.currentTime ??
+        artPlayerRef.current?.currentTime ??
+        0;
       console.log('换源前当前播放时间:', currentPlayTime);
 
       // 清除前一个历史记录
@@ -1952,9 +1994,9 @@ function PlayPageClient() {
   // 处理集数切换
   const handleEpisodeChange = (episodeNumber: number) => {
     if (episodeNumber >= 0 && episodeNumber < totalEpisodes) {
-      // 在更换集数前保存当前播放进度
-      if (artPlayerRef.current && artPlayerRef.current.paused) {
-        saveCurrentPlayProgress();
+      // 在更换集数前立即保存当前播放进度
+      if (artPlayerRef.current) {
+        saveCurrentPlayProgress(true);
       }
       setCurrentEpisodeIndex(episodeNumber);
     }
@@ -1964,8 +2006,8 @@ function PlayPageClient() {
     const d = detailRef.current;
     const idx = currentEpisodeIndexRef.current;
     if (d && d.episodes && idx > 0) {
-      if (artPlayerRef.current && !artPlayerRef.current.paused) {
-        saveCurrentPlayProgress();
+      if (artPlayerRef.current) {
+        saveCurrentPlayProgress(true);
       }
       setCurrentEpisodeIndex(idx - 1);
     }
@@ -1975,8 +2017,8 @@ function PlayPageClient() {
     const d = detailRef.current;
     const idx = currentEpisodeIndexRef.current;
     if (d && d.episodes && idx < d.episodes.length - 1) {
-      if (artPlayerRef.current && !artPlayerRef.current.paused) {
-        saveCurrentPlayProgress();
+      if (artPlayerRef.current) {
+        saveCurrentPlayProgress(true);
       }
       setCurrentEpisodeIndex(idx + 1);
     }
@@ -2012,59 +2054,131 @@ function PlayPageClient() {
       }
     }
 
-    // 左箭头 = 快退
+    // 左箭头 = 快退 (Shift + 左箭头 = 1秒微调，默认 5 秒)
     if (!e.altKey && e.key === 'ArrowLeft') {
-      if (artPlayerRef.current && artPlayerRef.current.currentTime > 5) {
-        artPlayerRef.current.currentTime -= 10;
+      if (artPlayerRef.current) {
+        const step = e.shiftKey ? 1 : 5;
+        const cur =
+          artPlayerRef.current.video?.currentTime ??
+          artPlayerRef.current.currentTime ??
+          0;
+        const target = Math.max(0, cur - step);
+        if (typeof artPlayerRef.current.seek === 'function') {
+          artPlayerRef.current.seek(target);
+        } else if (artPlayerRef.current.video) {
+          artPlayerRef.current.video.currentTime = target;
+        } else {
+          artPlayerRef.current.currentTime = target;
+        }
+        if (typeof artPlayerRef.current.notice === 'function') {
+          artPlayerRef.current.notice(
+            `快退 ${step} 秒 (${formatTime(target)})`,
+            1000
+          );
+        }
         e.preventDefault();
       }
     }
 
-    // 右箭头 = 快进
+    // 右箭头 = 快进 (Shift + 右箭头 = 1秒微调，默认 5 秒)
     if (!e.altKey && e.key === 'ArrowRight') {
-      if (
-        artPlayerRef.current &&
-        artPlayerRef.current.currentTime < artPlayerRef.current.duration - 5
-      ) {
-        artPlayerRef.current.currentTime += 10;
+      if (artPlayerRef.current) {
+        const step = e.shiftKey ? 1 : 5;
+        const cur =
+          artPlayerRef.current.video?.currentTime ??
+          artPlayerRef.current.currentTime ??
+          0;
+        const dur =
+          artPlayerRef.current.video?.duration ??
+          artPlayerRef.current.duration ??
+          0;
+        const target = dur > 0 ? Math.min(dur, cur + step) : cur + step;
+        if (typeof artPlayerRef.current.seek === 'function') {
+          artPlayerRef.current.seek(target);
+        } else if (artPlayerRef.current.video) {
+          artPlayerRef.current.video.currentTime = target;
+        } else {
+          artPlayerRef.current.currentTime = target;
+        }
+        if (typeof artPlayerRef.current.notice === 'function') {
+          artPlayerRef.current.notice(
+            `快进 ${step} 秒 (${formatTime(target)})`,
+            1000
+          );
+        }
         e.preventDefault();
       }
     }
 
     // 上箭头 = 音量+
     if (e.key === 'ArrowUp') {
-      if (artPlayerRef.current && artPlayerRef.current.volume < 1) {
-        artPlayerRef.current.volume = Math.min(
-          1,
-          (artPlayerRef.current.volume || 0) + 0.1
-        );
-        const notice = (artPlayerRef.current as any).notice;
-        if (notice && typeof notice.show === 'function') {
-          notice.show(`音量: ${Math.round(artPlayerRef.current.volume * 100)}`);
+      if (artPlayerRef.current) {
+        const curVol =
+          typeof artPlayerRef.current.volume === 'number'
+            ? artPlayerRef.current.volume
+            : artPlayerRef.current.video?.volume ?? 0.7;
+        if (curVol < 1) {
+          const nextVol = Math.min(1, curVol + 0.1);
+          if (typeof artPlayerRef.current.volume === 'function') {
+            artPlayerRef.current.volume(nextVol, true, true);
+          } else if (artPlayerRef.current.video) {
+            artPlayerRef.current.video.volume = nextVol;
+          } else {
+            artPlayerRef.current.volume = nextVol;
+          }
+          setVolume(nextVol);
+          if (typeof artPlayerRef.current.notice === 'function') {
+            artPlayerRef.current.notice(`音量: ${Math.round(nextVol * 100)}`);
+          } else if (artPlayerRef.current.notice?.show) {
+            artPlayerRef.current.notice.show(
+              `音量: ${Math.round(nextVol * 100)}`
+            );
+          }
+          e.preventDefault();
         }
-        e.preventDefault();
       }
     }
 
     // 下箭头 = 音量-
     if (e.key === 'ArrowDown') {
-      if (artPlayerRef.current && artPlayerRef.current.volume > 0) {
-        artPlayerRef.current.volume = Math.max(
-          0,
-          (artPlayerRef.current.volume || 0) - 0.1
-        );
-        const notice = (artPlayerRef.current as any).notice;
-        if (notice && typeof notice.show === 'function') {
-          notice.show(`音量: ${Math.round(artPlayerRef.current.volume * 100)}`);
+      if (artPlayerRef.current) {
+        const curVol =
+          typeof artPlayerRef.current.volume === 'number'
+            ? artPlayerRef.current.volume
+            : artPlayerRef.current.video?.volume ?? 0.7;
+        if (curVol > 0) {
+          const nextVol = Math.max(0, curVol - 0.1);
+          if (typeof artPlayerRef.current.volume === 'function') {
+            artPlayerRef.current.volume(nextVol, true, true);
+          } else if (artPlayerRef.current.video) {
+            artPlayerRef.current.video.volume = nextVol;
+          } else {
+            artPlayerRef.current.volume = nextVol;
+          }
+          setVolume(nextVol);
+          if (typeof artPlayerRef.current.notice === 'function') {
+            artPlayerRef.current.notice(`音量: ${Math.round(nextVol * 100)}`);
+          } else if (artPlayerRef.current.notice?.show) {
+            artPlayerRef.current.notice.show(
+              `音量: ${Math.round(nextVol * 100)}`
+            );
+          }
+          e.preventDefault();
         }
-        e.preventDefault();
       }
     }
 
     // 空格 = 播放/暂停
     if (e.key === ' ') {
       if (artPlayerRef.current) {
-        artPlayerRef.current.toggle();
+        if (typeof artPlayerRef.current.toggle === 'function') {
+          artPlayerRef.current.toggle();
+        } else {
+          const isPaused =
+            artPlayerRef.current.video?.paused ?? artPlayerRef.current.paused;
+          if (isPaused) artPlayerRef.current.play();
+          else artPlayerRef.current.pause();
+        }
         e.preventDefault();
       }
     }
@@ -2072,7 +2186,14 @@ function PlayPageClient() {
     // f 键 = 切换全屏
     if (e.key === 'f' || e.key === 'F') {
       if (artPlayerRef.current) {
-        artPlayerRef.current.fullscreen = !artPlayerRef.current.fullscreen;
+        if (
+          artPlayerRef.current.fullScreen &&
+          typeof artPlayerRef.current.fullScreen.toggle === 'function'
+        ) {
+          artPlayerRef.current.fullScreen.toggle('browser');
+        } else {
+          artPlayerRef.current.fullscreen = !artPlayerRef.current.fullscreen;
+        }
         e.preventDefault();
       }
     }
@@ -2081,115 +2202,174 @@ function PlayPageClient() {
   // ---------------------------------------------------------------------------
   // 播放记录相关
   // ---------------------------------------------------------------------------
-  // 保存播放进度（带防抖机制）
-  const saveCurrentPlayProgress = async (immediate = false) => {
-    if (
-      !artPlayerRef.current ||
-      !currentSourceRef.current ||
-      !currentIdRef.current ||
-      !videoTitleRef.current ||
-      !detailRef.current?.source_name ||
-      isSeekingRef.current // 如果正在拖拽，不保存
-    ) {
-      return;
-    }
-
-    const player = artPlayerRef.current;
-    const currentTime = player.currentTime || 0;
-    const duration = player.duration || 0;
-
-    // 如果播放时间太短（少于5秒）或者视频时长无效，不保存
-    if (currentTime < 1 || !duration) {
-      return;
-    }
-
-    // 如果不是立即保存，使用防抖机制
-    if (!immediate) {
-      // 清除之前的防抖定时器
-      if (saveProgressDebounceRef.current) {
-        clearTimeout(saveProgressDebounceRef.current);
-      }
-
-      // 设置新的防抖定时器
-      saveProgressDebounceRef.current = setTimeout(async () => {
-        await performSaveProgress();
-      }, 500); // 0.5秒防抖延迟，提供更及时的保存体验
-      return;
-    }
-
-    await performSaveProgress();
-  };
-
   // 执行实际的保存操作
-  const performSaveProgress = async () => {
+  const performSaveProgress = useCallback(async () => {
+    const player = artPlayerRef.current;
     if (
-      !artPlayerRef.current ||
+      !player ||
       !currentSourceRef.current ||
       !currentIdRef.current ||
-      !videoTitleRef.current ||
-      !detailRef.current?.source_name ||
       isSeekingRef.current
     ) {
       return;
     }
 
-    const player = artPlayerRef.current;
-    const currentTime = player.currentTime || 0;
-    const duration = player.duration || 0;
+    const currentTime = player.video?.currentTime ?? player.currentTime ?? 0;
+    const duration = player.video?.duration ?? player.duration ?? 0;
 
+    // 如果播放时间太短（少于1秒）或者视频时长无效，不保存
     if (currentTime < 1 || !duration) {
+      return;
+    }
+
+    const title = videoTitleRef.current || detailRef.current?.title || '';
+    const sourceName =
+      detailRef.current?.source_name || currentSourceRef.current || '';
+    const year = detailRef.current?.year || videoYearRef.current || '';
+    const poster = detailRef.current?.poster || videoCover || '';
+    const totalEpisodesCount =
+      detailRef.current?.episodes?.length || totalEpisodes || 1;
+
+    if (!title || !sourceName) {
       return;
     }
 
     try {
       await savePlayRecord(currentSourceRef.current, currentIdRef.current, {
-        title: videoTitleRef.current,
-        source_name: detailRef.current?.source_name || '',
-        year: detailRef.current?.year,
-        cover: detailRef.current?.poster || '',
+        title,
+        source_name: sourceName,
+        year,
+        cover: poster,
         index: currentEpisodeIndexRef.current + 1, // 转换为1基索引
-        total_episodes: detailRef.current?.episodes.length || 1,
+        total_episodes: totalEpisodesCount,
         play_time: Math.floor(currentTime),
         total_time: Math.floor(duration),
         save_time: Date.now(),
-        search_title: searchTitle,
+        search_title: searchTitle || undefined,
       });
 
       lastSaveTimeRef.current = Date.now();
       console.log('播放进度已保存:', {
-        title: videoTitleRef.current,
+        title,
         episode: currentEpisodeIndexRef.current + 1,
-        year: detailRef.current?.year,
+        year,
         progress: `${Math.floor(currentTime)}/${Math.floor(duration)}`,
       });
     } catch (err) {
       console.error('保存播放进度失败:', err);
     }
-  };
+  }, [searchTitle, totalEpisodes, videoCover]);
+
+  // 保存播放进度（带防抖机制）
+  const saveCurrentPlayProgress = useCallback(
+    async (immediate = false) => {
+      if (
+        !artPlayerRef.current ||
+        !currentSourceRef.current ||
+        !currentIdRef.current ||
+        isSeekingRef.current // 如果正在拖拽，不保存
+      ) {
+        return;
+      }
+
+      const player = artPlayerRef.current;
+      const currentTime = player.video?.currentTime ?? player.currentTime ?? 0;
+      const duration = player.video?.duration ?? player.duration ?? 0;
+
+      // 如果播放时间太短（少于1秒）或者视频时长无效，不保存
+      if (currentTime < 1 || !duration) {
+        return;
+      }
+
+      // 如果不是立即保存，使用防抖机制
+      if (!immediate) {
+        // 清除之前的防抖定时器
+        if (saveProgressDebounceRef.current) {
+          clearTimeout(saveProgressDebounceRef.current);
+        }
+
+        // 设置新的防抖定时器
+        saveProgressDebounceRef.current = setTimeout(async () => {
+          await performSaveProgress();
+        }, 500); // 0.5秒防抖延迟，提供更及时的保存体验
+        return;
+      }
+
+      if (saveProgressDebounceRef.current) {
+        clearTimeout(saveProgressDebounceRef.current);
+        saveProgressDebounceRef.current = null;
+      }
+      await performSaveProgress();
+    },
+    [performSaveProgress]
+  );
+
+  // ---------------------------------------------------------------------------
+  // 播放器高精度进度条与手势增强
+  // ---------------------------------------------------------------------------
+  const setupProgressEnhancer = useCallback(
+    (dpInstance: any) => {
+      if (progressEnhancerRef.current) {
+        progressEnhancerRef.current.destroy();
+        progressEnhancerRef.current = null;
+      }
+      if (!dpInstance) return;
+
+      progressEnhancerRef.current = attachPlayerProgressEnhancer(dpInstance, {
+        onSeekingChange: (seeking) => {
+          isSeekingRef.current = seeking;
+          if (!seeking) {
+            seekCooldownUntilRef.current = Date.now() + 800;
+          }
+        },
+        onSeekEnd: (_targetTime) => {
+          seekCooldownUntilRef.current = Date.now() + 800;
+          setTimeout(() => {
+            saveCurrentPlayProgress(true);
+          }, 150);
+        },
+      });
+    },
+    [saveCurrentPlayProgress]
+  );
 
   useEffect(() => {
+    // 暴露保存函数给 window 供外部组件 (如 BackButton) 或退出动作调用
+    (window as any).saveCurrentPlayProgress = () => {
+      performSaveProgress();
+    };
+
     // 页面即将卸载时保存播放进度
     const handleBeforeUnload = () => {
-      saveCurrentPlayProgress(true); // 立即保存
+      performSaveProgress();
     };
 
     // 页面可见性变化时保存播放进度
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
-        saveCurrentPlayProgress(true); // 立即保存
+        performSaveProgress();
       }
+    };
+
+    const handlePageHide = () => {
+      performSaveProgress();
     };
 
     // 添加事件监听器
     window.addEventListener('beforeunload', handleBeforeUnload);
+    window.addEventListener('pagehide', handlePageHide);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
-      // 清理事件监听器
+      // 卸载前保存播放进度
+      performSaveProgress();
+
+      (window as any).saveCurrentPlayProgress = null;
       window.removeEventListener('beforeunload', handleBeforeUnload);
+      window.removeEventListener('pagehide', handlePageHide);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [currentEpisodeIndex, detail, artPlayerRef.current]);
+  }, [performSaveProgress]);
 
   // 清理定时器
   useEffect(() => {
@@ -2320,6 +2500,19 @@ function PlayPageClient() {
       resetPlayerEvents();
     }
 
+    const isHlsManagedVideoError = (err: any): boolean => {
+      const videoEl =
+        err?.target instanceof HTMLVideoElement
+          ? err.target
+          : artPlayerRef.current?.video;
+      return Boolean(
+        videoEl &&
+          (videoEl as any).hls &&
+          Hls.isSupported() &&
+          err?.type === 'error'
+      );
+    };
+
     // 使用新的工具库创建安全的事件处理包装器
     const createRobustEventHandler = (
       handler: (e: any) => void,
@@ -2382,7 +2575,7 @@ function PlayPageClient() {
     };
 
     // 记录源加载开始
-    const markSourceLoadStart = () => {
+    const _markSourceLoadStart = () => {
       sourceLoadStartTimeRef.current = Date.now();
       currentSourceErrorCountRef.current = 0;
       console.log('📍 标记源加载开始时间');
@@ -2427,6 +2620,11 @@ function PlayPageClient() {
       // 销毁当前播放器实例
       if (artPlayerRef.current) {
         try {
+          // 销毁进度条与手势增强器
+          if (progressEnhancerRef.current) {
+            progressEnhancerRef.current.destroy();
+            progressEnhancerRef.current = null;
+          }
           // 销毁HLS实例
           if (artPlayerRef.current.video && artPlayerRef.current.video.hls) {
             artPlayerRef.current.video.hls.destroy();
@@ -2438,10 +2636,8 @@ function PlayPageClient() {
         } finally {
           artPlayerRef.current = null;
           // 清理全局实例引用
-          if (
-            typeof window !== 'undefined' &&
-            (window as any).artPlayerInstance
-          ) {
+          if (typeof window !== 'undefined') {
+            (window as any).dPlayerInstance = null;
             (window as any).artPlayerInstance = null;
           }
         }
@@ -2452,90 +2648,122 @@ function PlayPageClient() {
         console.log('🔄 开始重建播放器实例...');
         // 触发播放器重新初始化
         if (artRef.current && videoUrl) {
+          if (!DPlayer) {
+            // eslint-disable-next-line @typescript-eslint/no-var-requires
+            const mod = require('dplayer');
+            DPlayer = mod.default || mod;
+          }
+
           // 重新创建播放器实例
-          artPlayerRef.current = new Artplayer({
+          artPlayerRef.current = new DPlayer({
             container: artRef.current as HTMLElement,
-            url: videoUrl,
-            poster: videoCover,
-            volume: currentVolume,
-            muted: false,
             autoplay: isPlaying,
-            screenshot: false,
-            loop: false,
             theme: '#22c55e',
+            loop: false,
             lang: 'zh-cn',
+            screenshot: false,
             hotkey: false,
-            pip: isPiPSupported,
-            type: 'm3u8',
-            customType: {
-              m3u8: function (video: HTMLVideoElement, url: string) {
-                if (!Hls) {
-                  console.error('HLS.js 未加载');
-                  return;
-                }
+            preload: 'auto',
+            volume: currentVolume,
+            playbackSpeed: [0.5, 0.75, 1, 1.25, 1.5, 2, 3],
+            video: {
+              url: videoUrl,
+              pic: videoCover,
+              type: 'customHls',
+              customType: {
+                customHls: function (video: HTMLVideoElement, player: any) {
+                  if (!Hls) {
+                    console.error('HLS.js 未加载');
+                    return;
+                  }
 
-                if (video.hls) {
-                  video.hls.destroy();
-                }
+                  // iOS Safari：设置 playsInline 以支持内联播放与画中画
+                  if (typeof window !== 'undefined' && isIOSSafari()) {
+                    video.setAttribute('playsinline', 'true');
+                    video.playsInline = true;
+                  }
 
-                // 将播放器实例暴露到全局
-                if (typeof window !== 'undefined') {
-                  (window as any).artPlayerInstance = artPlayerRef.current;
-                }
+                  if (video.hls) {
+                    video.hls.destroy();
+                  }
 
-                // 使用优化的 HLS 配置
-                const deviceOptions = detectDeviceAndNetwork();
-                const hls = createOptimizedHlsInstance(deviceOptions, {
-                  startFragPrefetch: true,
-                  testBandwidth: true,
-                  autoStartLoad: true,
-                  capLevelToPlayerSize: false,
-                  loader: blockAdEnabledRef.current
-                    ? CustomHlsJsLoader
-                    : Hls.DefaultConfig.loader,
-                });
+                  // 将播放器实例暴露到全局
+                  if (typeof window !== 'undefined') {
+                    (window as any).dPlayerInstance = artPlayerRef.current;
+                    (window as any).artPlayerInstance = artPlayerRef.current;
+                  }
 
-                hls.loadSource(url);
-                hls.attachMedia(video);
-                video.hls = hls;
+                  // 使用优化的 HLS 配置
+                  const deviceOptions = detectDeviceAndNetwork();
+                  const hls = createOptimizedHlsInstance(deviceOptions, {
+                    startFragPrefetch: true,
+                    testBandwidth: true,
+                    autoStartLoad: true,
+                    capLevelToPlayerSize: false,
+                    loader: blockAdEnabledRef.current
+                      ? CustomHlsJsLoader
+                      : Hls.DefaultConfig.loader,
+                  });
+
+                  hls.loadSource(
+                    player.options.video.url || video.src || videoUrl
+                  );
+                  hls.attachMedia(video);
+                  video.hls = hls;
+                },
               },
             },
           });
 
           // 重新设置所有事件监听器
           if (artPlayerRef.current) {
+            // 装配高精度进度条与手势系统
+            setupProgressEnhancer(artPlayerRef.current);
+
             // 监听播放器事件 - 使用增强的安全包装器
             artPlayerRef.current.on(
-              'ready',
+              'loadedmetadata',
               createRobustEventHandler((_e: any) => {
                 setError(null);
-                console.log('🎯 播放器就绪');
+                console.log('🎯 播放器就绪 (loadedmetadata)');
 
                 // 记录播放器状态
                 performanceMonitor.recordPlayerStatus('loading');
-              }, 'ready')
+              }, 'loadedmetadata')
             );
 
             artPlayerRef.current.on(
-              'video:volumechange',
+              'volumechange',
               createRobustEventHandler((_e: any) => {
-                lastVolumeRef.current = artPlayerRef.current.volume;
+                const vol =
+                  typeof artPlayerRef.current?.volume === 'number'
+                    ? artPlayerRef.current.volume
+                    : artPlayerRef.current?.video?.volume ??
+                      lastVolumeRef.current;
+                lastVolumeRef.current = vol;
               }, 'volumechange')
             );
 
             // 监听视频可播放事件，这时恢复播放进度更可靠
             artPlayerRef.current.on(
-              'video:canplay',
+              'canplay',
               createRobustEventHandler((_e: any) => {
                 // 若存在需要恢复的播放进度，则跳转
                 if (resumeTimeRef.current && resumeTimeRef.current > 0) {
                   try {
-                    const duration = artPlayerRef.current.duration || 0;
+                    const duration =
+                      artPlayerRef.current?.video?.duration ||
+                      artPlayerRef.current?.duration ||
+                      0;
                     let target = resumeTimeRef.current;
                     if (duration && target >= duration - 2) {
                       target = Math.max(0, duration - 5);
                     }
-                    artPlayerRef.current.currentTime = target;
+                    if (typeof artPlayerRef.current?.seek === 'function') {
+                      artPlayerRef.current.seek(target);
+                    } else if (artPlayerRef.current?.video) {
+                      artPlayerRef.current.video.currentTime = target;
+                    }
                     console.log(
                       '⏭️ 成功恢复播放进度到:',
                       resumeTimeRef.current
@@ -2547,16 +2775,26 @@ function PlayPageClient() {
                 resumeTimeRef.current = null;
 
                 setTimeout(() => {
-                  if (
-                    Math.abs(
-                      artPlayerRef.current.volume - lastVolumeRef.current
-                    ) > 0.01
-                  ) {
-                    artPlayerRef.current.volume = lastVolumeRef.current;
+                  const vol =
+                    typeof artPlayerRef.current?.volume === 'number'
+                      ? artPlayerRef.current.volume
+                      : artPlayerRef.current?.video?.volume ??
+                        lastVolumeRef.current;
+                  if (Math.abs(vol - lastVolumeRef.current) > 0.01) {
+                    if (typeof artPlayerRef.current?.volume === 'function') {
+                      artPlayerRef.current.volume(
+                        lastVolumeRef.current,
+                        true,
+                        true
+                      );
+                    } else if (artPlayerRef.current?.video) {
+                      artPlayerRef.current.video.volume = lastVolumeRef.current;
+                    }
                   }
-                  const notice = (artPlayerRef.current as any).notice;
-                  if (notice && typeof notice.show === 'function') {
-                    notice.show('');
+                  if (typeof artPlayerRef.current?.notice === 'function') {
+                    artPlayerRef.current.notice('');
+                  } else if (artPlayerRef.current?.notice?.show) {
+                    artPlayerRef.current.notice.show('');
                   }
                 }, 0);
 
@@ -2568,6 +2806,12 @@ function PlayPageClient() {
             artPlayerRef.current.on(
               'error',
               createRobustEventHandler((err: any) => {
+                if (isHlsManagedVideoError(err)) {
+                  console.warn(
+                    'HLS 模式下忽略 video 原生 error，由 hls.js 处理'
+                  );
+                  return;
+                }
                 // 特别处理AbortError，防止播放器卡死
                 if (
                   err?.name === 'AbortError' ||
@@ -2593,15 +2837,15 @@ function PlayPageClient() {
                 let errorMessage = '播放器错误: ';
                 if (err instanceof Error) {
                   errorMessage += err.message;
-                } else if (err.type) {
-                  errorMessage += `事件类型: ${err.type}`;
-                } else if (err.code) {
-                  errorMessage += `错误代码: ${err.code}`;
                 } else if (err.target && err.target.error) {
                   const videoError = err.target.error;
                   if (videoError) {
                     errorMessage += `视频错误 - 代码: ${videoError.code}, 消息: ${videoError.message}`;
                   }
+                } else if (err.type) {
+                  errorMessage += `事件类型: ${err.type}`;
+                } else if (err.code) {
+                  errorMessage += `错误代码: ${err.code}`;
                 } else {
                   errorMessage += '未知错误';
                 }
@@ -2641,7 +2885,11 @@ function PlayPageClient() {
           if (currentTime > 0) {
             setTimeout(() => {
               if (artPlayerRef.current) {
-                artPlayerRef.current.currentTime = currentTime;
+                if (typeof artPlayerRef.current.seek === 'function') {
+                  artPlayerRef.current.seek(currentTime);
+                } else if (artPlayerRef.current.video) {
+                  artPlayerRef.current.video.currentTime = currentTime;
+                }
                 console.log('⏭️ 恢复播放进度到:', currentTime);
               }
             }, 1000);
@@ -2704,6 +2952,11 @@ function PlayPageClient() {
       }
       if (artPlayerRef.current.video && artPlayerRef.current.video.hls) {
         artPlayerRef.current.video.hls.destroy();
+      }
+      // 销毁进度条与手势增强器
+      if (progressEnhancerRef.current) {
+        progressEnhancerRef.current.destroy();
+        progressEnhancerRef.current = null;
       }
       // 销毁播放器实例
       artPlayerRef.current.destroy();
@@ -3079,914 +3332,962 @@ function PlayPageClient() {
         };
       };
 
-      if (!Artplayer) {
+      if (!DPlayer) {
         // eslint-disable-next-line @typescript-eslint/no-var-requires
-        const mod = require('artplayer');
-        Artplayer = mod.default || mod;
+        const mod = require('dplayer');
+        DPlayer = mod.default || mod;
+        Artplayer = DPlayer;
       }
 
-      artPlayerRef.current = new Artplayer({
+      artPlayerRef.current = new DPlayer({
         container: artRef.current as HTMLElement,
-        url: videoUrl,
-        poster: videoCover,
-        volume: volume ?? 0.7,
-        muted: false,
         autoplay: true,
-        screenshot: false,
-        loop: false,
         theme: '#22c55e',
+        loop: false,
         lang: 'zh-cn',
+        screenshot: false,
         hotkey: false,
-        pip: isPiPSupported, // 根据支持情况动态设置
-        type: 'm3u8',
-        customType: {
-          m3u8: async function (video: HTMLVideoElement, url: string) {
-            if (!Hls) {
-              console.error('HLS.js 未加载');
-              return;
-            }
-
-            // iOS Safari：设置 playsInline 以支持内联播放与画中画
-            if (typeof window !== 'undefined' && isIOSSafari()) {
-              video.setAttribute('playsinline', 'true');
-              video.playsInline = true;
-            }
-
-            if (video.hls) {
-              video.hls.destroy();
-            }
-
-            // 将播放器实例暴露到全局，以便其他组件可以访问和清理
-            if (typeof window !== 'undefined') {
-              (window as any).artPlayerInstance = artPlayerRef.current;
-            }
-
-            // 初始化智能源切换器
-            if (!sourceSwitcherRef.current) {
-              sourceSwitcherRef.current = new SmartSourceSwitcher();
-            }
-
-            await sourceSwitcherRef.current.initializeBackupSources(videoUrl);
-            const _backupSources = sourceSwitcherRef.current.backupSources.map(
-              (s) => s.url
-            );
-            const currentSourceIndex = 0;
-            let sourceRetryCount = 0;
-            const maxSourceRetries = 3;
-
-            const tryNextSource = () => {
-              const nextSource =
-                sourceSwitcherRef.current?.switchToNextSource();
-              if (nextSource) {
-                console.log(
-                  `尝试备用源: ${nextSource.description} (${nextSource.url})`
-                );
-                sourceRetryCount = 0;
-
-                // 销毁当前HLS实例
-                if (hls) {
-                  hls.destroy();
-                }
-
-                // 创建新的HLS实例，使用优化的配置
-                const deviceOptions = detectDeviceAndNetwork();
-                const newHls = createOptimizedHlsInstance(deviceOptions, {
-                  fragLoadingMaxRetry: 8,
-                  manifestLoadingMaxRetry: 6,
-                  levelLoadingMaxRetry: 6,
-                  fragLoadingRetryDelay: 1000,
-                  manifestLoadingRetryDelay: 1500,
-                  levelLoadingRetryDelay: 1500,
-                  loader: blockAdEnabledRef.current
-                    ? CustomHlsJsLoader
-                    : Hls.DefaultConfig.loader,
-                });
-
-                // 重新设置错误处理
-                setupHlsErrorHandling(newHls);
-
-                // 加载新的源
-                newHls.loadSource(nextSource.url);
-                newHls.attachMedia(video);
-
-                return newHls;
+        preload: 'auto',
+        volume: volume ?? 0.7,
+        playbackSpeed: speedOptions,
+        video: {
+          url: videoUrl,
+          pic: videoCover,
+          type: 'customHls',
+          customType: {
+            customHls: function (video: HTMLVideoElement, player: any) {
+              if (!Hls) {
+                console.error('HLS.js 未加载');
+                return;
               }
-              return null;
-            };
 
-            const setupHlsErrorHandling = (hlsInstance: any) => {
-              hlsInstance.on(
-                Hls.Events.ERROR,
-                function (event: any, data: any) {
-                  console.error(
-                    'HLS Error (Source:',
-                    currentSourceIndex + 1,
-                    '):',
-                    event,
-                    data
+              const sourceUrl =
+                player.options.video.url || video.src || videoUrl;
+
+              // iOS Safari：设置 playsInline 以支持内联播放与画中画
+              if (typeof window !== 'undefined' && isIOSSafari()) {
+                video.setAttribute('playsinline', 'true');
+                video.playsInline = true;
+              }
+
+              if (video.hls) {
+                video.hls.destroy();
+              }
+
+              // 将播放器实例暴露到全局，以便其他组件可以访问和清理
+              if (typeof window !== 'undefined') {
+                (window as any).dPlayerInstance = artPlayerRef.current;
+                (window as any).artPlayerInstance = artPlayerRef.current;
+              }
+
+              const currentSourceIndex = 0;
+              let sourceRetryCount = 0;
+              const maxSourceRetries = 3;
+
+              if (!Hls.isSupported()) {
+                if (video.canPlayType('application/vnd.apple.mpegurl')) {
+                  video.src = sourceUrl;
+                } else {
+                  console.error('当前浏览器不支持 HLS 播放');
+                }
+                return;
+              }
+
+              const tryNextSource = () => {
+                const nextSource =
+                  sourceSwitcherRef.current?.switchToNextSource();
+                if (nextSource) {
+                  console.log(
+                    `尝试备用源: ${nextSource.description} (${nextSource.url})`
                   );
+                  sourceRetryCount = 0;
 
-                  if (data.fatal) {
-                    sourceRetryCount++;
-                    console.log(
-                      `源失败，重试次数: ${sourceRetryCount}/${maxSourceRetries}`
+                  // 销毁当前HLS实例
+                  if (hls) {
+                    hls.destroy();
+                  }
+
+                  // 创建新的HLS实例，使用优化的配置
+                  const deviceOptions = detectDeviceAndNetwork();
+                  const newHls = createOptimizedHlsInstance(deviceOptions, {
+                    fragLoadingMaxRetry: 8,
+                    manifestLoadingMaxRetry: 6,
+                    levelLoadingMaxRetry: 6,
+                    fragLoadingRetryDelay: 1000,
+                    manifestLoadingRetryDelay: 1500,
+                    levelLoadingRetryDelay: 1500,
+                    loader: blockAdEnabledRef.current
+                      ? CustomHlsJsLoader
+                      : Hls.DefaultConfig.loader,
+                  });
+
+                  // 重新设置错误处理
+                  setupHlsErrorHandling(newHls);
+
+                  // 加载新的源
+                  newHls.loadSource(nextSource.url);
+                  newHls.attachMedia(video);
+
+                  return newHls;
+                }
+                return null;
+              };
+
+              const setupHlsErrorHandling = (hlsInstance: any) => {
+                hlsInstance.on(
+                  Hls.Events.ERROR,
+                  function (event: any, data: any) {
+                    console.error(
+                      'HLS Error (Source:',
+                      currentSourceIndex + 1,
+                      '):',
+                      event,
+                      data
                     );
 
-                    if (sourceRetryCount < maxSourceRetries) {
-                      // 重试当前源
-                      setTimeout(() => {
-                        try {
-                          hlsInstance.startLoad();
-                        } catch (error) {
-                          console.error('重试当前源失败:', error);
+                    if (data.fatal) {
+                      sourceRetryCount++;
+                      console.log(
+                        `源失败，重试次数: ${sourceRetryCount}/${maxSourceRetries}`
+                      );
+
+                      if (sourceRetryCount < maxSourceRetries) {
+                        // 重试当前源
+                        setTimeout(() => {
+                          try {
+                            hlsInstance.startLoad();
+                          } catch (error) {
+                            console.error('重试当前源失败:', error);
+                          }
+                        }, 2000 * sourceRetryCount);
+                      } else {
+                        // 尝试下一个源
+                        const nextHls = tryNextSource();
+                        if (!nextHls) {
+                          console.error('所有备用源都已尝试，播放失败');
+                          // 可以在这里显示错误提示给用户
                         }
-                      }, 2000 * sourceRetryCount);
-                    } else {
-                      // 尝试下一个源
-                      const nextHls = tryNextSource();
-                      if (!nextHls) {
-                        console.error('所有备用源都已尝试，播放失败');
-                        // 可以在这里显示错误提示给用户
                       }
                     }
                   }
-                }
-              );
-            };
-            const hls = new Hls({
-              debug: false, // 关闭日志
-              enableWorker: true, // WebWorker 解码，降低主线程压力
-              lowLatencyMode: true, // 开启低延迟 LL-HLS
-
-              /* 缓冲/内存相关 - 优化配置 */
-              maxBufferLength: 60, // 增加前向缓冲到60秒，提供更流畅的播放体验
-              backBufferLength: 60, // 增加后向缓冲到60秒
-              maxBufferSize: 100 * 1000 * 1000, // 增加到约100MB，允许更多缓冲内容
-              maxMaxBufferLength: 600, // 最大缓冲长度上限增加到600秒
-
-              /* 网络和超时配置 - 针对不稳定网络优化 */
-              fragLoadingTimeOut: 30000, // 片段加载超时时间增加到30秒
-              manifestLoadingTimeOut: 20000, // manifest加载超时时间增加
-              levelLoadingTimeOut: 20000, // 级别加载超时时间增加
-              maxLoadingDelay: 8, // 最大加载延迟增加
-              maxBufferHole: 2.0, // 允许更大的缓冲空洞（从1.0增加到2.0）
-              highBufferWatchdogPeriod: 5, // 高缓冲监控周期增加到5秒
-              nudgeOffset: 0.2, // 添加微调偏移增加到0.2
-
-              /* 重试配置 - 更智能的重试策略 */
-              fragLoadingMaxRetry: 8, // 片段加载最大重试次数增加到8次
-              manifestLoadingMaxRetry: 6, // manifest加载最大重试次数增加到6次
-              levelLoadingMaxRetry: 6, // 级别加载最大重试次数增加到6次
-              fragLoadingRetryDelay: 1000, // 片段加载重试延迟增加到1秒
-              manifestLoadingRetryDelay: 1500, // manifest加载重试延迟增加到1.5秒
-              levelLoadingRetryDelay: 1500, // 级别加载重试延迟增加到1.5秒
-
-              /* 自定义loader */
-              loader: blockAdEnabledRef.current
-                ? CustomHlsJsLoader
-                : Hls.DefaultConfig.loader,
-            });
-
-            // 添加带宽监测和动态调整
-            let lastBandwidthCheck = 0;
-            const bandwidthHistory: number[] = [];
-            let lastBufferAdjustment = 0;
-
-            hls.on(Hls.Events.FRAG_LOADED, function (_event: any, _data: any) {
-              // 记录带宽信息用于动态调整
-              if (hls.bandwidthEstimate > 0) {
-                bandwidthHistory.push(hls.bandwidthEstimate);
-                // 保持最近10个带宽测量值
-                if (bandwidthHistory.length > 10) {
-                  bandwidthHistory.shift();
-                }
-
-                // 每30秒检查一次带宽变化
-                const now = Date.now();
-                if (now - lastBandwidthCheck > 30000) {
-                  lastBandwidthCheck = now;
-
-                  // 计算平均带宽
-                  const avgBandwidth =
-                    bandwidthHistory.reduce((sum, bw) => sum + bw, 0) /
-                    bandwidthHistory.length;
-
-                  // 如果带宽显著下降，调整缓冲策略
-                  if (avgBandwidth < hls.bandwidthEstimate * 0.5) {
-                    console.log('检测到带宽显著下降，调整缓冲策略');
-                    // 减少缓冲长度以适应较低带宽
-                    hls.config.maxBufferLength = Math.max(
-                      30,
-                      hls.config.maxBufferLength * 0.8
-                    );
-                  }
-                  // 如果带宽稳定且充足，可以增加缓冲
-                  else if (
-                    avgBandwidth > hls.bandwidthEstimate * 1.2 &&
-                    hls.config.maxBufferLength < 120
-                  ) {
-                    console.log('检测到带宽充足，增加缓冲长度');
-                    hls.config.maxBufferLength = Math.min(
-                      120,
-                      hls.config.maxBufferLength * 1.2
-                    );
-                  }
-                }
-              }
-
-              // 根据网络质量调整缓冲策略
-              const now = Date.now();
-              if (now - lastBufferAdjustment > 10000) {
-                // 每10秒调整一次
-                lastBufferAdjustment = now;
-
-                // 根据网络质量调整缓冲长度
-                switch (networkQualityRef.current) {
-                  case 'excellent':
-                    hls.config.maxBufferLength = Math.min(
-                      120,
-                      hls.config.maxBufferLength + 10
-                    );
-                    break;
-                  case 'good':
-                    hls.config.maxBufferLength = Math.min(
-                      90,
-                      hls.config.maxBufferLength + 5
-                    );
-                    break;
-                  case 'fair':
-                    hls.config.maxBufferLength = Math.max(
-                      30,
-                      hls.config.maxBufferLength - 5
-                    );
-                    break;
-                  case 'poor':
-                    hls.config.maxBufferLength = Math.max(
-                      15,
-                      hls.config.maxBufferLength - 10
-                    );
-                    break;
-                }
-              }
-            });
-
-            hls.loadSource(url);
-            hls.attachMedia(video);
-            video.hls = hls;
-
-            // 错误重试计数器
-            let errorRetryCount = 0;
-            const maxRetries = 3; // 减少重试次数，避免过度干预
-
-            // 检测浏览器类型
-            const isSafari = isSafariBrowser();
-            const isWebKit = isWebKitBrowser();
-
-            console.log(`浏览器检测: Safari=${isSafari}, WebKit=${isWebKit}`);
-
-            // 网络状态检测
-            let networkCheckInterval: NodeJS.Timeout | null = null;
-            let isNetworkOnline = navigator.onLine;
-            let lastNetworkCheck = Date.now();
-
-            const startNetworkMonitoring = () => {
-              if (networkCheckInterval) return;
-
-              networkCheckInterval = setInterval(async () => {
-                const now = Date.now();
-                const timeSinceLastCheck = now - lastNetworkCheck;
-
-                // 检查网络连接状态
-                const wasOnline = isNetworkOnline;
-                isNetworkOnline = navigator.onLine;
-
-                if (!wasOnline && isNetworkOnline) {
-                  console.log('网络已恢复，尝试重新加载HLS...');
-                  try {
-                    hls.startLoad();
-                  } catch (error) {
-                    console.warn('网络恢复后重新加载失败:', error);
-                  }
-                }
-
-                // 定期检查网络质量
-                if (timeSinceLastCheck > 10000) {
-                  // 每10秒检查一次
-                  try {
-                    const response = await fetch(videoUrl, {
-                      method: 'HEAD',
-                      signal: AbortSignal.timeout(3000),
-                    });
-                    if (!response.ok) {
-                      console.warn(
-                        '网络质量检测失败，状态码:',
-                        response.status
-                      );
-                    }
-                  } catch (error) {
-                    console.warn('网络质量检测失败:', error);
-                  }
-                  lastNetworkCheck = now;
-                }
-              }, 5000);
-            };
-
-            const _stopNetworkMonitoring = () => {
-              if (networkCheckInterval) {
-                clearInterval(networkCheckInterval);
-                networkCheckInterval = null;
-              }
-            };
-
-            // 开始网络监控（只在页面可见时）
-            if (isPageVisible) {
-              startNetworkMonitoring();
-            }
-
-            // 网络质量检测和自适应播放
-            const networkQualityMonitor = {
-              connectionSpeed: 0,
-              latency: 0,
-              packetLoss: 0,
-              qualityScore: 1.0,
-
-              async measureNetworkQuality() {
-                try {
-                  const startTime = performance.now();
-                  const response = await fetch(videoUrl, {
-                    method: 'HEAD',
-                    signal: AbortSignal.timeout(5000),
-                  });
-                  const endTime = performance.now();
-
-                  this.latency = endTime - startTime;
-                  this.connectionSpeed =
-                    this.calculateConnectionSpeed(response);
-                  this.qualityScore = this.calculateQualityScore();
-
-                  // 将网络质量数据传递给性能监控系统
-                  performanceMonitor.recordNetworkQuality({
-                    latency: this.latency,
-                    bandwidth: this.connectionSpeed,
-                    packetLoss: 0,
-                    jitter: 0,
-                    quality: this.getQualityFromScore(this.qualityScore),
-                  });
-
-                  console.log(
-                    `网络质量检测: 延迟=${this.latency.toFixed(2)}ms, 速度=${(
-                      this.connectionSpeed /
-                      1024 /
-                      1024
-                    ).toFixed(2)}MB/s, 质量分数=${this.qualityScore.toFixed(2)}`
-                  );
-
-                  return this.qualityScore;
-                } catch (error) {
-                  console.warn('网络质量检测失败:', error);
-                  this.qualityScore = 0.3; // 低质量默认值
-                  return this.qualityScore;
-                }
-              },
-
-              calculateConnectionSpeed(response: Response) {
-                const contentLength = response.headers.get('content-length');
-                if (contentLength) {
-                  return parseInt(contentLength) / (this.latency / 1000);
-                }
-                return 1000000; // 默认1MB/s
-              },
-
-              calculateQualityScore() {
-                let score = 1.0;
-
-                // 延迟影响
-                if (this.latency > 2000) score -= 0.3;
-                else if (this.latency > 1000) score -= 0.2;
-                else if (this.latency > 500) score -= 0.1;
-
-                // 速度影响
-                if (this.connectionSpeed < 100000) score -= 0.4; // < 100KB/s
-                else if (this.connectionSpeed < 500000)
-                  score -= 0.2; // < 500KB/s
-                else if (this.connectionSpeed < 1000000) score -= 0.1; // < 1MB/s
-
-                return Math.max(0.1, Math.min(1.0, score));
-              },
-
-              getQualityFromScore(
-                score: number
-              ): 'excellent' | 'good' | 'fair' | 'poor' {
-                if (score > 0.8) return 'excellent';
-                else if (score > 0.6) return 'good';
-                else if (score > 0.4) return 'fair';
-                else return 'poor';
-              },
-
-              getAdaptiveConfig() {
-                if (this.qualityScore > 0.8) {
-                  return {
-                    maxBufferLength: 60,
-                    fragLoadingTimeOut: 20000,
-                    fragLoadingMaxRetry: 4,
-                  };
-                } else if (this.qualityScore > 0.5) {
-                  return {
-                    maxBufferLength: 30,
-                    fragLoadingTimeOut: 30000,
-                    fragLoadingMaxRetry: 6,
-                  };
-                } else {
-                  return {
-                    maxBufferLength: 15,
-                    fragLoadingTimeOut: 45000,
-                    fragLoadingMaxRetry: 8,
-                  };
-                }
-              },
-            };
-
-            // 定期检测网络质量并调整配置
-            networkMonitorIntervalRef.current = setInterval(async () => {
-              const quality =
-                await networkQualityMonitor.measureNetworkQuality();
-              const adaptiveConfig = networkQualityMonitor.getAdaptiveConfig();
-
-              // 如果网络质量变化较大，重新配置HLS
-              if (
-                Math.abs(quality - networkQualityMonitor.qualityScore) > 0.2
-              ) {
-                console.log('网络质量变化，调整播放配置:', adaptiveConfig);
-                // 这里可以动态调整HLS配置
-              }
-            }, 15000); // 每15秒检测一次
-
-            hls.on(Hls.Events.ERROR, function (event: any, data: any) {
-              console.error('HLS Error:', event, data);
-
-              const now = Date.now();
-
-              // 创建错误对象用于健康监控
-              const error = new Error(
-                `HLS ${data.fatal ? 'Fatal' : 'Non-Fatal'} Error: ${
-                  data.type
-                } - ${data.details || 'Unknown'}`
-              );
-
-              // 记录错误到健康监控系统
-              playerHealthMonitor.recordError(error);
-
-              // 记录当前源错误
-              recordCurrentSourceError();
-
-              // 记录错误到自动切换器
-              if (autoSourceSwitcherRef.current) {
-                const errorType = data.fatal
-                  ? `fatal_${data.type}_${data.details || 'unknown'}`
-                  : `non_fatal_${data.type}_${data.details || 'unknown'}`;
-                autoSourceSwitcherRef.current.recordSourceError(errorType);
-              }
-
-              // 清除之前的错误防抖定时器
-              if (errorDebounceRef.current) {
-                clearTimeout(errorDebounceRef.current);
-              }
-
-              // 使用防抖机制处理错误计数
-              errorDebounceRef.current = setTimeout(() => {
-                // 检查是否为连续错误
-                const timeSinceLastError = now - lastErrorTime;
-                const isConsecutiveError = timeSinceLastError < 5000; // 5秒内认为是连续错误
-
-                // 更新连续错误计数
-                setConsecutiveErrorCount((prev) =>
-                  isConsecutiveError ? prev + 1 : 1
                 );
-                setLastErrorTime(now);
+              };
+              const hls = new Hls({
+                debug: false, // 关闭日志
+                enableWorker: true, // WebWorker 解码，降低主线程压力
+                lowLatencyMode: true, // 开启低延迟 LL-HLS
 
-                // 增加错误计数
-                setHlsErrorCount((prev) => prev + 1);
+                /* 缓冲/内存相关 - 优化配置 */
+                maxBufferLength: 60, // 增加前向缓冲到60秒，提供更流畅的播放体验
+                backBufferLength: 60, // 增加后向缓冲到60秒
+                maxBufferSize: 100 * 1000 * 1000, // 增加到约100MB，允许更多缓冲内容
+                maxMaxBufferLength: 600, // 最大缓冲长度上限增加到600秒
 
-                // 重置恢复提示标志，允许下次显示恢复提示
-                setHasShownRecoveryNotification(false);
-              }, 500); // 500ms防抖延迟
+                /* 网络和超时配置 - 针对不稳定网络优化 */
+                fragLoadingTimeOut: 30000, // 片段加载超时时间增加到30秒
+                manifestLoadingTimeOut: 20000, // manifest加载超时时间增加
+                levelLoadingTimeOut: 20000, // 级别加载超时时间增加
+                maxLoadingDelay: 8, // 最大加载延迟增加
+                maxBufferHole: 2.0, // 允许更大的缓冲空洞（从1.0增加到2.0）
+                highBufferWatchdogPeriod: 5, // 高缓冲监控周期增加到5秒
+                nudgeOffset: 0.2, // 添加微调偏移增加到0.2
 
-              // 设置详细的错误信息
-              let errorType = '未知错误';
-              let errorMessage = '播放过程中出现错误';
-              let errorSuggestion = '正在尝试自动恢复...';
+                /* 重试配置 - 更智能的重试策略 */
+                fragLoadingMaxRetry: 8, // 片段加载最大重试次数增加到8次
+                manifestLoadingMaxRetry: 6, // manifest加载最大重试次数增加到6次
+                levelLoadingMaxRetry: 6, // 级别加载最大重试次数增加到6次
+                fragLoadingRetryDelay: 1000, // 片段加载重试延迟增加到1秒
+                manifestLoadingRetryDelay: 1500, // manifest加载重试延迟增加到1.5秒
+                levelLoadingRetryDelay: 1500, // 级别加载重试延迟增加到1.5秒
 
-              if (data.fatal) {
-                switch (data.type) {
-                  case Hls.ErrorTypes.NETWORK_ERROR:
-                    errorType = '网络连接错误';
-                    errorMessage = '无法连接到视频服务器';
-                    errorSuggestion = '请检查网络连接，正在尝试切换备用源...';
-                    break;
-                  case Hls.ErrorTypes.MEDIA_ERROR:
-                    errorType = '媒体解码错误';
-                    errorMessage = '视频文件格式不支持或损坏';
-                    errorSuggestion = '正在尝试重新加载视频...';
-                    break;
-                  case Hls.ErrorTypes.MUX_ERROR:
-                    errorType = '多路复用错误';
-                    errorMessage = '视频流格式错误';
-                    errorSuggestion = '正在尝试重新解析视频流...';
-                    break;
-                  default:
-                    errorType = '播放错误';
-                    errorMessage = '视频播放遇到问题';
-                    errorSuggestion = '正在尝试自动恢复...';
-                    break;
-                }
-              } else {
-                switch (data.type) {
-                  case Hls.ErrorTypes.NETWORK_ERROR:
-                    errorType = '网络不稳定';
-                    errorMessage = '网络连接不稳定';
-                    errorSuggestion = '正在尝试重新连接...';
-                    break;
-                  case Hls.ErrorTypes.MEDIA_ERROR:
-                    errorType = '媒体问题';
-                    errorMessage = '视频片段加载失败';
-                    errorSuggestion = '正在尝试跳过此片段...';
-                    break;
-                  default:
-                    errorType = '轻微错误';
-                    errorMessage = '播放过程中出现轻微问题';
-                    errorSuggestion = '正在自动处理...';
-                    break;
-                }
-              }
-
-              setHlsErrorDetails({
-                type: errorType,
-                message: errorMessage,
-                suggestion: errorSuggestion,
+                /* 自定义loader */
+                loader: blockAdEnabledRef.current
+                  ? CustomHlsJsLoader
+                  : Hls.DefaultConfig.loader,
               });
 
-              // 处理非致命错误 - 增强的错误处理
-              if (!data.fatal) {
-                switch (data.type) {
-                  case Hls.ErrorTypes.NETWORK_ERROR:
-                    console.log('网络错误详情:', data.details);
-                    if (data.details === 'fragLoadTimeOut') {
-                      console.log('片段加载超时，尝试重新加载...');
-                      // 增加延迟重试，避免频繁重试
+              // 立即挂载 HLS，避免浏览器原生加载 m3u8 触发 error 事件
+              hls.loadSource(sourceUrl);
+              hls.attachMedia(video);
+              video.hls = hls;
+
+              // 异步初始化备用源，不阻塞 HLS 挂载
+              void (async () => {
+                if (!sourceSwitcherRef.current) {
+                  sourceSwitcherRef.current = new SmartSourceSwitcher();
+                }
+                try {
+                  await sourceSwitcherRef.current.initializeBackupSources(
+                    videoUrl
+                  );
+                } catch (initError) {
+                  console.warn('备用源初始化失败:', initError);
+                }
+              })();
+
+              // 添加带宽监测和动态调整
+              let lastBandwidthCheck = 0;
+              const bandwidthHistory: number[] = [];
+              let lastBufferAdjustment = 0;
+
+              hls.on(
+                Hls.Events.FRAG_LOADED,
+                function (_event: any, _data: any) {
+                  // 记录带宽信息用于动态调整
+                  if (hls.bandwidthEstimate > 0) {
+                    bandwidthHistory.push(hls.bandwidthEstimate);
+                    // 保持最近10个带宽测量值
+                    if (bandwidthHistory.length > 10) {
+                      bandwidthHistory.shift();
+                    }
+
+                    // 每30秒检查一次带宽变化
+                    const now = Date.now();
+                    if (now - lastBandwidthCheck > 30000) {
+                      lastBandwidthCheck = now;
+
+                      // 计算平均带宽
+                      const avgBandwidth =
+                        bandwidthHistory.reduce((sum, bw) => sum + bw, 0) /
+                        bandwidthHistory.length;
+
+                      // 如果带宽显著下降，调整缓冲策略
+                      if (avgBandwidth < hls.bandwidthEstimate * 0.5) {
+                        console.log('检测到带宽显著下降，调整缓冲策略');
+                        // 减少缓冲长度以适应较低带宽
+                        hls.config.maxBufferLength = Math.max(
+                          30,
+                          hls.config.maxBufferLength * 0.8
+                        );
+                      }
+                      // 如果带宽稳定且充足，可以增加缓冲
+                      else if (
+                        avgBandwidth > hls.bandwidthEstimate * 1.2 &&
+                        hls.config.maxBufferLength < 120
+                      ) {
+                        console.log('检测到带宽充足，增加缓冲长度');
+                        hls.config.maxBufferLength = Math.min(
+                          120,
+                          hls.config.maxBufferLength * 1.2
+                        );
+                      }
+                    }
+                  }
+
+                  // 根据网络质量调整缓冲策略
+                  const now = Date.now();
+                  if (now - lastBufferAdjustment > 10000) {
+                    // 每10秒调整一次
+                    lastBufferAdjustment = now;
+
+                    // 根据网络质量调整缓冲长度
+                    switch (networkQualityRef.current) {
+                      case 'excellent':
+                        hls.config.maxBufferLength = Math.min(
+                          120,
+                          hls.config.maxBufferLength + 10
+                        );
+                        break;
+                      case 'good':
+                        hls.config.maxBufferLength = Math.min(
+                          90,
+                          hls.config.maxBufferLength + 5
+                        );
+                        break;
+                      case 'fair':
+                        hls.config.maxBufferLength = Math.max(
+                          30,
+                          hls.config.maxBufferLength - 5
+                        );
+                        break;
+                      case 'poor':
+                        hls.config.maxBufferLength = Math.max(
+                          15,
+                          hls.config.maxBufferLength - 10
+                        );
+                        break;
+                    }
+                  }
+                }
+              );
+
+              // 错误重试计数器
+              let errorRetryCount = 0;
+              const maxRetries = 3; // 减少重试次数，避免过度干预
+
+              // 检测浏览器类型
+              const isSafari = isSafariBrowser();
+              const isWebKit = isWebKitBrowser();
+
+              console.log(`浏览器检测: Safari=${isSafari}, WebKit=${isWebKit}`);
+
+              // 网络状态检测
+              let networkCheckInterval: NodeJS.Timeout | null = null;
+              let isNetworkOnline = navigator.onLine;
+              let lastNetworkCheck = Date.now();
+
+              const startNetworkMonitoring = () => {
+                if (networkCheckInterval) return;
+
+                networkCheckInterval = setInterval(async () => {
+                  const now = Date.now();
+                  const timeSinceLastCheck = now - lastNetworkCheck;
+
+                  // 检查网络连接状态
+                  const wasOnline = isNetworkOnline;
+                  isNetworkOnline = navigator.onLine;
+
+                  if (!wasOnline && isNetworkOnline) {
+                    console.log('网络已恢复，尝试重新加载HLS...');
+                    try {
+                      hls.startLoad();
+                    } catch (error) {
+                      console.warn('网络恢复后重新加载失败:', error);
+                    }
+                  }
+
+                  // 定期检查网络质量
+                  if (timeSinceLastCheck > 10000) {
+                    // 每10秒检查一次
+                    try {
+                      const response = await fetch(videoUrl, {
+                        method: 'HEAD',
+                        signal: AbortSignal.timeout(3000),
+                      });
+                      if (!response.ok) {
+                        console.warn(
+                          '网络质量检测失败，状态码:',
+                          response.status
+                        );
+                      }
+                    } catch (error) {
+                      console.warn('网络质量检测失败:', error);
+                    }
+                    lastNetworkCheck = now;
+                  }
+                }, 5000);
+              };
+
+              const _stopNetworkMonitoring = () => {
+                if (networkCheckInterval) {
+                  clearInterval(networkCheckInterval);
+                  networkCheckInterval = null;
+                }
+              };
+
+              // 开始网络监控（只在页面可见时）
+              if (isPageVisible) {
+                startNetworkMonitoring();
+              }
+
+              // 网络质量检测和自适应播放
+              const networkQualityMonitor = {
+                connectionSpeed: 0,
+                latency: 0,
+                packetLoss: 0,
+                qualityScore: 1.0,
+
+                async measureNetworkQuality() {
+                  try {
+                    const startTime = performance.now();
+                    const response = await fetch(videoUrl, {
+                      method: 'HEAD',
+                      signal: AbortSignal.timeout(5000),
+                    });
+                    const endTime = performance.now();
+
+                    this.latency = endTime - startTime;
+                    this.connectionSpeed =
+                      this.calculateConnectionSpeed(response);
+                    this.qualityScore = this.calculateQualityScore();
+
+                    // 将网络质量数据传递给性能监控系统
+                    performanceMonitor.recordNetworkQuality({
+                      latency: this.latency,
+                      bandwidth: this.connectionSpeed,
+                      packetLoss: 0,
+                      jitter: 0,
+                      quality: this.getQualityFromScore(this.qualityScore),
+                    });
+
+                    console.log(
+                      `网络质量检测: 延迟=${this.latency.toFixed(2)}ms, 速度=${(
+                        this.connectionSpeed /
+                        1024 /
+                        1024
+                      ).toFixed(2)}MB/s, 质量分数=${this.qualityScore.toFixed(
+                        2
+                      )}`
+                    );
+
+                    return this.qualityScore;
+                  } catch (error) {
+                    console.warn('网络质量检测失败:', error);
+                    this.qualityScore = 0.3; // 低质量默认值
+                    return this.qualityScore;
+                  }
+                },
+
+                calculateConnectionSpeed(response: Response) {
+                  const contentLength = response.headers.get('content-length');
+                  if (contentLength) {
+                    return parseInt(contentLength) / (this.latency / 1000);
+                  }
+                  return 1000000; // 默认1MB/s
+                },
+
+                calculateQualityScore() {
+                  let score = 1.0;
+
+                  // 延迟影响
+                  if (this.latency > 2000) score -= 0.3;
+                  else if (this.latency > 1000) score -= 0.2;
+                  else if (this.latency > 500) score -= 0.1;
+
+                  // 速度影响
+                  if (this.connectionSpeed < 100000) score -= 0.4; // < 100KB/s
+                  else if (this.connectionSpeed < 500000)
+                    score -= 0.2; // < 500KB/s
+                  else if (this.connectionSpeed < 1000000) score -= 0.1; // < 1MB/s
+
+                  return Math.max(0.1, Math.min(1.0, score));
+                },
+
+                getQualityFromScore(
+                  score: number
+                ): 'excellent' | 'good' | 'fair' | 'poor' {
+                  if (score > 0.8) return 'excellent';
+                  else if (score > 0.6) return 'good';
+                  else if (score > 0.4) return 'fair';
+                  else return 'poor';
+                },
+
+                getAdaptiveConfig() {
+                  if (this.qualityScore > 0.8) {
+                    return {
+                      maxBufferLength: 60,
+                      fragLoadingTimeOut: 20000,
+                      fragLoadingMaxRetry: 4,
+                    };
+                  } else if (this.qualityScore > 0.5) {
+                    return {
+                      maxBufferLength: 30,
+                      fragLoadingTimeOut: 30000,
+                      fragLoadingMaxRetry: 6,
+                    };
+                  } else {
+                    return {
+                      maxBufferLength: 15,
+                      fragLoadingTimeOut: 45000,
+                      fragLoadingMaxRetry: 8,
+                    };
+                  }
+                },
+              };
+
+              // 定期检测网络质量并调整配置
+              networkMonitorIntervalRef.current = setInterval(async () => {
+                const quality =
+                  await networkQualityMonitor.measureNetworkQuality();
+                const adaptiveConfig =
+                  networkQualityMonitor.getAdaptiveConfig();
+
+                // 如果网络质量变化较大，重新配置HLS
+                if (
+                  Math.abs(quality - networkQualityMonitor.qualityScore) > 0.2
+                ) {
+                  console.log('网络质量变化，调整播放配置:', adaptiveConfig);
+                  // 这里可以动态调整HLS配置
+                }
+              }, 15000); // 每15秒检测一次
+
+              hls.on(Hls.Events.ERROR, function (event: any, data: any) {
+                console.error('HLS Error:', event, data);
+
+                const now = Date.now();
+
+                // 创建错误对象用于健康监控
+                const error = new Error(
+                  `HLS ${data.fatal ? 'Fatal' : 'Non-Fatal'} Error: ${
+                    data.type
+                  } - ${data.details || 'Unknown'}`
+                );
+
+                // 记录错误到健康监控系统
+                playerHealthMonitor.recordError(error);
+
+                // 记录当前源错误
+                recordCurrentSourceError();
+
+                // 记录错误到自动切换器
+                if (autoSourceSwitcherRef.current) {
+                  const errorType = data.fatal
+                    ? `fatal_${data.type}_${data.details || 'unknown'}`
+                    : `non_fatal_${data.type}_${data.details || 'unknown'}`;
+                  autoSourceSwitcherRef.current.recordSourceError(errorType);
+                }
+
+                // 清除之前的错误防抖定时器
+                if (errorDebounceRef.current) {
+                  clearTimeout(errorDebounceRef.current);
+                }
+
+                // 使用防抖机制处理错误计数
+                errorDebounceRef.current = setTimeout(() => {
+                  // 检查是否为连续错误
+                  const timeSinceLastError = now - lastErrorTime;
+                  const isConsecutiveError = timeSinceLastError < 5000; // 5秒内认为是连续错误
+
+                  // 更新连续错误计数
+                  setConsecutiveErrorCount((prev) =>
+                    isConsecutiveError ? prev + 1 : 1
+                  );
+                  setLastErrorTime(now);
+
+                  // 增加错误计数
+                  setHlsErrorCount((prev) => prev + 1);
+
+                  // 重置恢复提示标志，允许下次显示恢复提示
+                  setHasShownRecoveryNotification(false);
+                }, 500); // 500ms防抖延迟
+
+                // 设置详细的错误信息
+                let errorType = '未知错误';
+                let errorMessage = '播放过程中出现错误';
+                let errorSuggestion = '正在尝试自动恢复...';
+
+                if (data.fatal) {
+                  switch (data.type) {
+                    case Hls.ErrorTypes.NETWORK_ERROR:
+                      errorType = '网络连接错误';
+                      errorMessage = '无法连接到视频服务器';
+                      errorSuggestion = '请检查网络连接，正在尝试切换备用源...';
+                      break;
+                    case Hls.ErrorTypes.MEDIA_ERROR:
+                      errorType = '媒体解码错误';
+                      errorMessage = '视频文件格式不支持或损坏';
+                      errorSuggestion = '正在尝试重新加载视频...';
+                      break;
+                    case Hls.ErrorTypes.MUX_ERROR:
+                      errorType = '多路复用错误';
+                      errorMessage = '视频流格式错误';
+                      errorSuggestion = '正在尝试重新解析视频流...';
+                      break;
+                    default:
+                      errorType = '播放错误';
+                      errorMessage = '视频播放遇到问题';
+                      errorSuggestion = '正在尝试自动恢复...';
+                      break;
+                  }
+                } else {
+                  switch (data.type) {
+                    case Hls.ErrorTypes.NETWORK_ERROR:
+                      errorType = '网络不稳定';
+                      errorMessage = '网络连接不稳定';
+                      errorSuggestion = '正在尝试重新连接...';
+                      break;
+                    case Hls.ErrorTypes.MEDIA_ERROR:
+                      errorType = '媒体问题';
+                      errorMessage = '视频片段加载失败';
+                      errorSuggestion = '正在尝试跳过此片段...';
+                      break;
+                    default:
+                      errorType = '轻微错误';
+                      errorMessage = '播放过程中出现轻微问题';
+                      errorSuggestion = '正在自动处理...';
+                      break;
+                  }
+                }
+
+                setHlsErrorDetails({
+                  type: errorType,
+                  message: errorMessage,
+                  suggestion: errorSuggestion,
+                });
+
+                // 处理非致命错误 - 增强的错误处理
+                if (!data.fatal) {
+                  switch (data.type) {
+                    case Hls.ErrorTypes.NETWORK_ERROR:
+                      console.log('网络错误详情:', data.details);
+                      if (data.details === 'fragLoadTimeOut') {
+                        console.log('片段加载超时，尝试重新加载...');
+                        // 增加延迟重试，避免频繁重试
+                        setTimeout(() => {
+                          try {
+                            hls.startLoad();
+                          } catch (error) {
+                            console.error('重新加载失败:', error);
+                          }
+                        }, 2000);
+                      } else if (data.details === 'fragLoadError') {
+                        console.log('片段加载错误，尝试恢复...');
+                        setTimeout(() => {
+                          try {
+                            hls.startLoad();
+                          } catch (error) {
+                            console.error('恢复失败:', error);
+                          }
+                        }, 1500);
+                      } else {
+                        console.log('其他网络错误，尝试恢复...');
+                        setTimeout(() => {
+                          try {
+                            hls.startLoad();
+                          } catch (error) {
+                            console.error('网络恢复失败:', error);
+                          }
+                        }, 1000);
+                      }
+                      break;
+                    case Hls.ErrorTypes.MEDIA_ERROR:
+                      console.log('媒体错误，尝试恢复...');
+                      try {
+                        hls.recoverMediaError();
+                      } catch (error) {
+                        console.error('媒体错误恢复失败:', error);
+                      }
+                      break;
+                    case Hls.ErrorTypes.MUX_ERROR:
+                      console.log('多路复用错误，尝试重新加载...');
                       setTimeout(() => {
                         try {
                           hls.startLoad();
                         } catch (error) {
                           console.error('重新加载失败:', error);
                         }
-                      }, 2000);
-                    } else if (data.details === 'fragLoadError') {
-                      console.log('片段加载错误，尝试恢复...');
-                      setTimeout(() => {
-                        try {
-                          hls.startLoad();
-                        } catch (error) {
-                          console.error('恢复失败:', error);
-                        }
-                      }, 1500);
-                    } else {
-                      console.log('其他网络错误，尝试恢复...');
-                      setTimeout(() => {
-                        try {
-                          hls.startLoad();
-                        } catch (error) {
-                          console.error('网络恢复失败:', error);
-                        }
-                      }, 1000);
-                    }
-                    break;
-                  case Hls.ErrorTypes.MEDIA_ERROR:
-                    console.log('媒体错误，尝试恢复...');
-                    try {
-                      hls.recoverMediaError();
-                    } catch (error) {
-                      console.error('媒体错误恢复失败:', error);
-                    }
-                    break;
-                  case Hls.ErrorTypes.MUX_ERROR:
-                    console.log('多路复用错误，尝试重新加载...');
-                    setTimeout(() => {
-                      try {
-                        hls.startLoad();
-                      } catch (error) {
-                        console.error('重新加载失败:', error);
-                      }
-                    }, 3000);
-                    break;
-                  default:
-                    console.log('非致命错误，继续播放...');
-                    break;
+                      }, 3000);
+                      break;
+                    default:
+                      console.log('非致命错误，继续播放...');
+                      break;
+                  }
+                  return;
                 }
-                return;
-              }
 
-              // 处理致命错误 - 根据浏览器类型采用不同策略
-              if (data.fatal) {
-                errorRetryCount++;
-                console.log(
-                  `致命错误重试 ${errorRetryCount}/${maxRetries}:`,
-                  data.type,
-                  data.details
-                );
+                // 处理致命错误 - 根据浏览器类型采用不同策略
+                if (data.fatal) {
+                  errorRetryCount++;
+                  console.log(
+                    `致命错误重试 ${errorRetryCount}/${maxRetries}:`,
+                    data.type,
+                    data.details
+                  );
 
-                // Safari浏览器：智能错误处理策略
-                if (isSafari) {
-                  console.log('Safari浏览器：采用智能错误处理策略');
+                  // Safari浏览器：智能错误处理策略
+                  if (isSafari) {
+                    console.log('Safari浏览器：采用智能错误处理策略');
 
-                  if (errorRetryCount <= 2) {
-                    // Safari重试2次，提高成功率
-                    switch (data.type) {
-                      case Hls.ErrorTypes.NETWORK_ERROR:
-                        console.log('Safari: 网络错误，尝试智能恢复...');
-                        // 根据错误详情采用不同策略
-                        if (
-                          data.details === 'fragLoadTimeOut' ||
-                          data.details === 'manifestLoadTimeOut'
-                        ) {
-                          // 超时错误：增加延迟并重试
+                    if (errorRetryCount <= 2) {
+                      // Safari重试2次，提高成功率
+                      switch (data.type) {
+                        case Hls.ErrorTypes.NETWORK_ERROR:
+                          console.log('Safari: 网络错误，尝试智能恢复...');
+                          // 根据错误详情采用不同策略
+                          if (
+                            data.details === 'fragLoadTimeOut' ||
+                            data.details === 'manifestLoadTimeOut'
+                          ) {
+                            // 超时错误：增加延迟并重试
+                            setTimeout(() => {
+                              hls.startLoad();
+                            }, 3000 + errorRetryCount * 1000);
+                          } else {
+                            // 其他网络错误：标准重试
+                            setTimeout(() => {
+                              hls.startLoad();
+                            }, 2000);
+                          }
+                          break;
+                        case Hls.ErrorTypes.MEDIA_ERROR:
+                          console.log('Safari: 媒体错误，尝试恢复...');
+                          try {
+                            hls.recoverMediaError();
+                          } catch (recoverError) {
+                            console.warn(
+                              'Safari: 媒体错误恢复失败，尝试重新加载:',
+                              recoverError
+                            );
+                            setTimeout(() => {
+                              hls.startLoad();
+                            }, 1500);
+                          }
+                          break;
+                        case Hls.ErrorTypes.MUX_ERROR:
+                          console.log('Safari: 多路复用错误，尝试重新加载...');
                           setTimeout(() => {
                             hls.startLoad();
-                          }, 3000 + errorRetryCount * 1000);
-                        } else {
-                          // 其他网络错误：标准重试
+                          }, 2500);
+                          break;
+                        default:
+                          console.log(
+                            'Safari: 未知错误类型，尝试轻量级恢复...'
+                          );
                           setTimeout(() => {
                             hls.startLoad();
                           }, 2000);
-                        }
-                        break;
-                      case Hls.ErrorTypes.MEDIA_ERROR:
-                        console.log('Safari: 媒体错误，尝试恢复...');
-                        try {
-                          hls.recoverMediaError();
-                        } catch (recoverError) {
-                          console.warn(
-                            'Safari: 媒体错误恢复失败，尝试重新加载:',
-                            recoverError
+                          break;
+                      }
+                    } else {
+                      console.log('Safari: 达到最大重试次数，尝试切换备用源');
+                      // Safari在多次重试失败后，尝试切换备用源
+                      const nextHls = tryNextSource();
+                      if (!nextHls) {
+                        console.error('Safari: 所有备用源都已尝试，播放失败');
+                        setError(
+                          '播放失败：所有播放源都无法访问，请检查网络连接或稍后重试'
+                        );
+                      }
+                    }
+                  }
+                  // WebKit浏览器（非Safari）：中等干预
+                  else if (isWebKit) {
+                    console.log('WebKit浏览器：采用中等干预策略');
+
+                    if (errorRetryCount <= 2) {
+                      // WebKit重试2次
+                      switch (data.type) {
+                        case Hls.ErrorTypes.NETWORK_ERROR: {
+                          console.log('WebKit: 网络错误，尝试恢复...');
+                          const retryDelay = Math.min(
+                            1000 * errorRetryCount,
+                            5000
                           );
                           setTimeout(() => {
                             hls.startLoad();
-                          }, 1500);
+                          }, retryDelay);
+                          break;
                         }
-                        break;
-                      case Hls.ErrorTypes.MUX_ERROR:
-                        console.log('Safari: 多路复用错误，尝试重新加载...');
-                        setTimeout(() => {
-                          hls.startLoad();
-                        }, 2500);
-                        break;
-                      default:
-                        console.log('Safari: 未知错误类型，尝试轻量级恢复...');
-                        setTimeout(() => {
-                          hls.startLoad();
-                        }, 2000);
-                        break;
-                    }
-                  } else {
-                    console.log('Safari: 达到最大重试次数，尝试切换备用源');
-                    // Safari在多次重试失败后，尝试切换备用源
-                    const nextHls = tryNextSource();
-                    if (!nextHls) {
-                      console.error('Safari: 所有备用源都已尝试，播放失败');
-                      setError(
-                        '播放失败：所有播放源都无法访问，请检查网络连接或稍后重试'
-                      );
-                    }
-                  }
-                }
-                // WebKit浏览器（非Safari）：中等干预
-                else if (isWebKit) {
-                  console.log('WebKit浏览器：采用中等干预策略');
-
-                  if (errorRetryCount <= 2) {
-                    // WebKit重试2次
-                    switch (data.type) {
-                      case Hls.ErrorTypes.NETWORK_ERROR: {
-                        console.log('WebKit: 网络错误，尝试恢复...');
-                        const retryDelay = Math.min(
-                          1000 * errorRetryCount,
-                          5000
-                        );
-                        setTimeout(() => {
-                          hls.startLoad();
-                        }, retryDelay);
-                        break;
+                        case Hls.ErrorTypes.MEDIA_ERROR:
+                          console.log('WebKit: 媒体错误，尝试恢复...');
+                          hls.recoverMediaError();
+                          break;
+                        default:
+                          console.log('WebKit: 无法恢复的致命错误');
+                          hls.destroy();
+                          break;
                       }
-                      case Hls.ErrorTypes.MEDIA_ERROR:
-                        console.log('WebKit: 媒体错误，尝试恢复...');
-                        hls.recoverMediaError();
-                        break;
-                      default:
-                        console.log('WebKit: 无法恢复的致命错误');
-                        hls.destroy();
-                        break;
-                    }
-                  } else {
-                    console.log('WebKit: 达到最大重试次数，尝试切换备用源');
-                    // WebKit在多次重试失败后，也尝试切换备用源
-                    const nextHls = tryNextSource();
-                    if (!nextHls) {
-                      console.error('WebKit: 所有备用源都已尝试，播放失败');
-                      setError(
-                        '播放失败：所有播放源都无法访问，请检查网络连接或稍后重试'
-                      );
-                    }
-                  }
-                }
-                // 其他浏览器：保持原有逻辑但减少重试次数
-                else {
-                  console.log('其他浏览器：采用标准错误处理策略');
-
-                  if (errorRetryCount <= maxRetries) {
-                    switch (data.type) {
-                      case Hls.ErrorTypes.NETWORK_ERROR: {
-                        console.log('其他浏览器: 网络错误，尝试恢复...');
-                        const retryDelay = Math.min(
-                          1000 * Math.pow(2, errorRetryCount - 1),
-                          8000
+                    } else {
+                      console.log('WebKit: 达到最大重试次数，尝试切换备用源');
+                      // WebKit在多次重试失败后，也尝试切换备用源
+                      const nextHls = tryNextSource();
+                      if (!nextHls) {
+                        console.error('WebKit: 所有备用源都已尝试，播放失败');
+                        setError(
+                          '播放失败：所有播放源都无法访问，请检查网络连接或稍后重试'
                         );
-                        setTimeout(() => {
-                          hls.startLoad();
-                        }, retryDelay);
-                        break;
                       }
-                      case Hls.ErrorTypes.MEDIA_ERROR:
-                        console.log('其他浏览器: 媒体错误，尝试恢复...');
-                        hls.recoverMediaError();
-                        break;
-                      default:
-                        console.log('其他浏览器: 无法恢复的致命错误');
-                        hls.destroy();
-                        break;
-                    }
-                  } else {
-                    console.log('其他浏览器: 达到最大重试次数，尝试切换备用源');
-                    // 其他浏览器在多次重试失败后，也尝试切换备用源
-                    const nextHls = tryNextSource();
-                    if (!nextHls) {
-                      console.error('其他浏览器: 所有备用源都已尝试，播放失败');
-                      setError(
-                        '播放失败：所有播放源都无法访问，请检查网络连接或稍后重试'
-                      );
                     }
                   }
-                }
+                  // 其他浏览器：保持原有逻辑但减少重试次数
+                  else {
+                    console.log('其他浏览器：采用标准错误处理策略');
 
-                // 检查是否需要重建播放器（在所有错误处理后）
-                if (data.fatal) {
-                  setTimeout(async () => {
-                    try {
-                      // 检查播放器健康状态
-                      const healthStatus = getPlayerHealthStatus();
-                      console.log('播放器健康状态:', healthStatus);
-
-                      // 如果需要重建播放器
-                      if (playerHealthMonitor.shouldRebuildPlayer()) {
-                        console.log(
-                          '⚠️ 检测到严重HLS错误，开始智能恢复流程...'
+                    if (errorRetryCount <= maxRetries) {
+                      switch (data.type) {
+                        case Hls.ErrorTypes.NETWORK_ERROR: {
+                          console.log('其他浏览器: 网络错误，尝试恢复...');
+                          const retryDelay = Math.min(
+                            1000 * Math.pow(2, errorRetryCount - 1),
+                            8000
+                          );
+                          setTimeout(() => {
+                            hls.startLoad();
+                          }, retryDelay);
+                          break;
+                        }
+                        case Hls.ErrorTypes.MEDIA_ERROR:
+                          console.log('其他浏览器: 媒体错误，尝试恢复...');
+                          hls.recoverMediaError();
+                          break;
+                        default:
+                          console.log('其他浏览器: 无法恢复的致命错误');
+                          hls.destroy();
+                          break;
+                      }
+                    } else {
+                      console.log(
+                        '其他浏览器: 达到最大重试次数，尝试切换备用源'
+                      );
+                      // 其他浏览器在多次重试失败后，也尝试切换备用源
+                      const nextHls = tryNextSource();
+                      if (!nextHls) {
+                        console.error(
+                          '其他浏览器: 所有备用源都已尝试，播放失败'
                         );
+                        setError(
+                          '播放失败：所有播放源都无法访问，请检查网络连接或稍后重试'
+                        );
+                      }
+                    }
+                  }
 
-                        // 策略1: 先尝试切换播放源（需要满足切换条件）
-                        if (shouldSwitchSource()) {
-                          const nextSource = tryNextSource();
-                          if (nextSource) {
-                            console.log('✅ 已切换到备用HLS源，重置健康状态');
-                            // 标记源切换
-                            markSourceSwitch();
-                            // 重置健康状态，给新源一个机会
-                            playerHealthMonitor.resetHealthStatus();
-                            return; // 不需要重建，HLS已经切换源
-                          }
-                        } else {
+                  // 检查是否需要重建播放器（在所有错误处理后）
+                  if (data.fatal) {
+                    setTimeout(async () => {
+                      try {
+                        // 检查播放器健康状态
+                        const healthStatus = getPlayerHealthStatus();
+                        console.log('播放器健康状态:', healthStatus);
+
+                        // 如果需要重建播放器
+                        if (playerHealthMonitor.shouldRebuildPlayer()) {
                           console.log(
-                            '⏳ 不满足HLS源切换条件，继续等待当前源加载...'
-                          );
-                          return; // 等待当前源继续尝试
-                        }
-
-                        // 策略2: 如果没有更多HLS源，则重建播放器
-                        console.log('🔄 没有更多HLS源，重建播放器实例...');
-
-                        // 获取播放器容器和选项
-                        const container = artRef.current;
-                        if (!container) {
-                          console.error('播放器容器不存在，无法重建');
-                          return;
-                        }
-
-                        // 构建播放器选项
-                        const playerOptions = {
-                          url: videoUrl,
-                          volume: lastVolumeRef.current,
-                          autoplay: true,
-                          poster: videoCover,
-                          theme: '#22c55e',
-                          lang: 'zh-cn',
-                          pip: isPiPSupported,
-                          type: 'm3u8',
-                        };
-
-                        // 直接调用重建管理器
-                        console.log('🔧 开始执行播放器重建...');
-                        const newPlayer =
-                          await playerRecoveryManager.recoverPlayer(
-                            artPlayerRef.current,
-                            container,
-                            playerOptions
+                            '⚠️ 检测到严重HLS错误，开始智能恢复流程...'
                           );
 
-                        // 如果成功重建，更新播放器引用
-                        if (newPlayer) {
-                          artPlayerRef.current = newPlayer;
-                          console.log('✅ 播放器自动重建成功');
+                          // 策略1: 先尝试切换播放源（需要满足切换条件）
+                          if (shouldSwitchSource()) {
+                            const nextSource = tryNextSource();
+                            if (nextSource) {
+                              console.log('✅ 已切换到备用HLS源，重置健康状态');
+                              // 标记源切换
+                              markSourceSwitch();
+                              // 重置健康状态，给新源一个机会
+                              playerHealthMonitor.resetHealthStatus();
+                              return; // 不需要重建，HLS已经切换源
+                            }
+                          } else {
+                            console.log(
+                              '⏳ 不满足HLS源切换条件，继续等待当前源加载...'
+                            );
+                            return; // 等待当前源继续尝试
+                          }
+
+                          // 策略2: 如果没有更多HLS源，则重建播放器
+                          console.log('🔄 没有更多HLS源，重建播放器实例...');
+
+                          // 获取播放器容器和选项
+                          const container = artRef.current;
+                          if (!container) {
+                            console.error('播放器容器不存在，无法重建');
+                            return;
+                          }
+
+                          // 构建播放器选项
+                          const playerOptions = {
+                            url: videoUrl,
+                            volume: lastVolumeRef.current,
+                            autoplay: true,
+                            poster: videoCover,
+                            theme: '#22c55e',
+                            lang: 'zh-cn',
+                            pip: isPiPSupported,
+                            type: 'm3u8',
+                          };
+
+                          // 直接调用重建管理器
+                          console.log('🔧 开始执行播放器重建...');
+                          const newPlayer =
+                            await playerRecoveryManager.recoverPlayer(
+                              artPlayerRef.current,
+                              container,
+                              playerOptions
+                            );
+
+                          // 如果成功重建，更新播放器引用
+                          if (newPlayer) {
+                            artPlayerRef.current = newPlayer;
+                            console.log('✅ 播放器自动重建成功');
+                          }
                         }
+                      } catch (rebuildError) {
+                        console.error('播放器自动恢复失败:', rebuildError);
+                        // 注意：recoverPlayer 内部已经调用了 showFatalError
+                        // 这里只记录日志，不需要额外处理
+                        // 致命错误弹窗已经显示给用户
                       }
-                    } catch (rebuildError) {
-                      console.error('播放器自动恢复失败:', rebuildError);
-                      // 注意：recoverPlayer 内部已经调用了 showFatalError
-                      // 这里只记录日志，不需要额外处理
-                      // 致命错误弹窗已经显示给用户
-                    }
-                  }, 1000); // 延迟1秒后检查，避免与其他恢复机制冲突
-                }
-              }
-            });
-
-            // 监听成功事件，重置错误计数器
-            hls.on(Hls.Events.FRAG_LOADED, function () {
-              errorRetryCount = 0; // 重置错误计数器
-              currentSourceErrorCountRef.current = 0; // 重置当前源错误计数
-
-              // 优化的恢复提示逻辑：更严格的恢复条件
-              // 不显示播放恢复提示，只重置错误计数
-              if (hlsErrorCount > 0 && !hasShownRecoveryNotification) {
-                const now = Date.now();
-                const cooldown = getNotificationCooldown();
-
-                // 检查是否在冷却期内，避免频繁提示
-                if (now - lastNotificationTime >= cooldown) {
-                  // 只有在连续错误后成功恢复时才重置计数
-                  if (consecutiveErrorCount >= 2 || hlsErrorCount >= 3) {
-                    // 不显示恢复提示，直接重置错误计数
-                    setHasShownRecoveryNotification(true);
-                    setLastNotificationTime(now);
-
-                    // 延迟重置错误计数
-                    setTimeout(() => {
-                      setHlsErrorCount(0);
-                      setConsecutiveErrorCount(0);
-                    }, 1000);
+                    }, 1000); // 延迟1秒后检查，避免与其他恢复机制冲突
                   }
                 }
-              }
-            });
+              });
 
-            hls.on(Hls.Events.LEVEL_LOADED, function () {
-              errorRetryCount = 0; // 重置错误计数器
-            });
+              // 监听成功事件，重置错误计数器
+              hls.on(Hls.Events.FRAG_LOADED, function () {
+                errorRetryCount = 0; // 重置错误计数器
+                currentSourceErrorCountRef.current = 0; // 重置当前源错误计数
+
+                // 优化的恢复提示逻辑：更严格的恢复条件
+                // 不显示播放恢复提示，只重置错误计数
+                if (hlsErrorCount > 0 && !hasShownRecoveryNotification) {
+                  const now = Date.now();
+                  const cooldown = getNotificationCooldown();
+
+                  // 检查是否在冷却期内，避免频繁提示
+                  if (now - lastNotificationTime >= cooldown) {
+                    // 只有在连续错误后成功恢复时才重置计数
+                    if (consecutiveErrorCount >= 2 || hlsErrorCount >= 3) {
+                      // 不显示恢复提示，直接重置错误计数
+                      setHasShownRecoveryNotification(true);
+                      setLastNotificationTime(now);
+
+                      // 延迟重置错误计数
+                      setTimeout(() => {
+                        setHlsErrorCount(0);
+                        setConsecutiveErrorCount(0);
+                      }, 1000);
+                    }
+                  }
+                }
+              });
+
+              hls.on(Hls.Events.LEVEL_LOADED, function () {
+                errorRetryCount = 0; // 重置错误计数器
+              });
+            },
           },
         },
       });
 
+      // 装配高精度进度条与手势系统
+      setupProgressEnhancer(artPlayerRef.current);
+
       // 监听播放器事件 - 使用增强的安全包装器
       artPlayerRef.current.on(
-        'ready',
+        'loadedmetadata',
         createRobustEventHandler((_e: any) => {
           setError(null);
-          console.log('🎯 播放器就绪');
+          console.log('🎯 播放器就绪 (loadedmetadata)');
 
           // 初始化播放器健康监控
           if (artPlayerRef.current) {
             playerHealthMonitor.monitorPlayerHealth(artPlayerRef.current);
             console.log('✅ 播放器健康监控已启动');
           }
-        }, 'ready')
+        }, 'loadedmetadata')
       );
 
       artPlayerRef.current.on(
-        'video:volumechange',
+        'volumechange',
         createRobustEventHandler((_e: any) => {
-          lastVolumeRef.current = artPlayerRef.current.volume;
+          const vol =
+            typeof artPlayerRef.current?.volume === 'number'
+              ? artPlayerRef.current.volume
+              : artPlayerRef.current?.video?.volume ?? lastVolumeRef.current;
+          lastVolumeRef.current = vol;
         }, 'volumechange')
       );
 
       // 监听视频可播放事件，这时恢复播放进度更可靠
       artPlayerRef.current.on(
-        'video:canplay',
+        'canplay',
         createRobustEventHandler((_e: any) => {
           // 若存在需要恢复的播放进度，则跳转
           if (resumeTimeRef.current && resumeTimeRef.current > 0) {
             try {
-              const duration = artPlayerRef.current.duration || 0;
+              const duration =
+                artPlayerRef.current?.video?.duration ||
+                artPlayerRef.current?.duration ||
+                0;
               let target = resumeTimeRef.current;
               if (duration && target >= duration - 2) {
                 target = Math.max(0, duration - 5);
               }
-              artPlayerRef.current.currentTime = target;
+              if (typeof artPlayerRef.current?.seek === 'function') {
+                artPlayerRef.current.seek(target);
+              } else if (artPlayerRef.current?.video) {
+                artPlayerRef.current.video.currentTime = target;
+              }
               console.log('⏭️ 成功恢复播放进度到:', resumeTimeRef.current);
             } catch (err) {
               console.warn('⚠️ 恢复播放进度失败:', err);
@@ -3995,15 +4296,21 @@ function PlayPageClient() {
           resumeTimeRef.current = null;
 
           setTimeout(() => {
-            if (
-              Math.abs(artPlayerRef.current.volume - lastVolumeRef.current) >
-              0.01
-            ) {
-              artPlayerRef.current.volume = lastVolumeRef.current;
+            const vol =
+              typeof artPlayerRef.current?.volume === 'number'
+                ? artPlayerRef.current.volume
+                : artPlayerRef.current?.video?.volume ?? lastVolumeRef.current;
+            if (Math.abs(vol - lastVolumeRef.current) > 0.01) {
+              if (typeof artPlayerRef.current?.volume === 'function') {
+                artPlayerRef.current.volume(lastVolumeRef.current, true, true);
+              } else if (artPlayerRef.current?.video) {
+                artPlayerRef.current.video.volume = lastVolumeRef.current;
+              }
             }
-            const notice = (artPlayerRef.current as any).notice;
-            if (notice && typeof notice.show === 'function') {
-              notice.show('');
+            if (typeof artPlayerRef.current?.notice === 'function') {
+              artPlayerRef.current.notice('');
+            } else if (artPlayerRef.current?.notice?.show) {
+              artPlayerRef.current.notice.show('');
             }
           }, 0);
 
@@ -4015,6 +4322,10 @@ function PlayPageClient() {
       artPlayerRef.current.on(
         'error',
         createRobustEventHandler(async (err: any) => {
+          if (isHlsManagedVideoError(err)) {
+            console.warn('HLS 模式下忽略 video 原生 error，由 hls.js 处理');
+            return;
+          }
           // 特别处理AbortError，防止播放器卡死
           const isAbortError =
             err?.name === 'AbortError' ||
@@ -4095,7 +4406,11 @@ function PlayPageClient() {
             }
           }
 
-          if (artPlayerRef.current && artPlayerRef.current.currentTime > 0) {
+          const currentPlayTime =
+            artPlayerRef.current?.video?.currentTime ??
+            artPlayerRef.current?.currentTime ??
+            0;
+          if (artPlayerRef.current && currentPlayTime > 0) {
             return;
           }
 
@@ -4180,9 +4495,15 @@ function PlayPageClient() {
 
                       // 通知用户
                       if (artPlayerRef.current?.notice) {
-                        artPlayerRef.current.notice.show(
-                          `正在切换到: ${nextSource.source_name} (${triedSourcesRef.current.size}/${availableSources.length})`
-                        );
+                        if (typeof artPlayerRef.current.notice === 'function') {
+                          artPlayerRef.current.notice(
+                            `正在切换到: ${nextSource.source_name} (${triedSourcesRef.current.size}/${availableSources.length})`
+                          );
+                        } else if (artPlayerRef.current.notice.show) {
+                          artPlayerRef.current.notice.show(
+                            `正在切换到: ${nextSource.source_name} (${triedSourcesRef.current.size}/${availableSources.length})`
+                          );
+                        }
                       }
 
                       // 使用 handleSourceChange 切换源
@@ -4224,10 +4545,17 @@ function PlayPageClient() {
 
                     // 通知用户
                     if (artPlayerRef.current?.notice) {
-                      artPlayerRef.current.notice.show(
-                        '所有播放源都无法使用，请稍后重试',
-                        5000
-                      );
+                      if (typeof artPlayerRef.current.notice === 'function') {
+                        artPlayerRef.current.notice(
+                          '所有播放源都无法使用，请稍后重试',
+                          5000
+                        );
+                      } else if (artPlayerRef.current.notice.show) {
+                        artPlayerRef.current.notice.show(
+                          '所有播放源都无法使用，请稍后重试',
+                          5000
+                        );
+                      }
                     }
 
                     // 显示错误信息
@@ -4292,8 +4620,9 @@ function PlayPageClient() {
 
       // 监听视频播放结束事件，自动播放下一集
       artPlayerRef.current.on(
-        'video:ended',
+        'ended',
         createRobustEventHandler((_e: any) => {
+          saveCurrentPlayProgress(true);
           const d = detailRef.current;
           const idx = currentEpisodeIndexRef.current;
           if (d && d.episodes && idx < d.episodes.length - 1) {
@@ -4306,7 +4635,7 @@ function PlayPageClient() {
 
       // 监听拖拽开始事件
       artPlayerRef.current.on(
-        'video:seeking',
+        'seeking',
         createRobustEventHandler((_e: any) => {
           isSeekingRef.current = true;
           // 降低日志噪声与主线程压力
@@ -4315,7 +4644,7 @@ function PlayPageClient() {
 
       // 监听拖拽结束事件
       artPlayerRef.current.on(
-        'video:seeked',
+        'seeked',
         createRobustEventHandler((_e: any) => {
           isSeekingRef.current = false;
           // 设置拖拽后的短冷却窗口，期间跳过卡死检测与频繁保存
@@ -4333,7 +4662,7 @@ function PlayPageClient() {
       );
 
       artPlayerRef.current.on(
-        'video:timeupdate',
+        'timeupdate',
         createRobustEventHandler((_e: any) => {
           // 额外的安全检查
           if (!artPlayerRef.current) {
@@ -4351,7 +4680,8 @@ function PlayPageClient() {
             return;
           }
 
-          const currentTime = player?.currentTime || 0;
+          const currentTime =
+            player?.video?.currentTime ?? player?.currentTime ?? 0;
 
           // 更智能的播放进度卡死检测与恢复机制
           const isPaused = !!player?.paused;
@@ -4739,7 +5069,10 @@ function PlayPageClient() {
         createRobustEventHandler((_e: any) => {
           // 重置卡死计数器
           stuckCountRef.current = 0;
-          lastPlayTimeRef.current = artPlayerRef.current?.currentTime || 0;
+          lastPlayTimeRef.current =
+            artPlayerRef.current?.video?.currentTime ??
+            artPlayerRef.current?.currentTime ??
+            0;
 
           // 记录播放器状态
           performanceMonitor.recordPlayerStatus('playing');
@@ -4841,10 +5174,17 @@ function PlayPageClient() {
             // 有有效源但都失败时显示通知
             console.warn('[PlayPage] 有可用源但自动切换失败，显示错误提示');
             if (artPlayerRef.current?.notice) {
-              artPlayerRef.current.notice.show(
-                '所有播放源都不可用，请稍后重试或刷新页面',
-                5000
-              );
+              if (typeof artPlayerRef.current.notice === 'function') {
+                artPlayerRef.current.notice(
+                  '所有播放源都不可用，请稍后重试或刷新页面',
+                  5000
+                );
+              } else if (artPlayerRef.current.notice.show) {
+                artPlayerRef.current.notice.show(
+                  '所有播放源都不可用，请稍后重试或刷新页面',
+                  5000
+                );
+              }
             }
 
             // 也可以选择显示致命错误弹窗
@@ -4924,9 +5264,16 @@ function PlayPageClient() {
         console.log('✅ 自动源切换器已清理');
       }
 
+      // 在完全销毁播放器前保存播放进度
+      performSaveProgress();
+
       // 确保播放器完全销毁
       if (artPlayerRef.current) {
         try {
+          if (progressEnhancerRef.current) {
+            progressEnhancerRef.current.destroy();
+            progressEnhancerRef.current = null;
+          }
           // 销毁HLS实例
           if (artPlayerRef.current.video && artPlayerRef.current.video.hls) {
             artPlayerRef.current.video.hls.destroy();
@@ -4938,10 +5285,8 @@ function PlayPageClient() {
         } finally {
           artPlayerRef.current = null;
           // 清理全局实例引用
-          if (
-            typeof window !== 'undefined' &&
-            (window as any).artPlayerInstance
-          ) {
+          if (typeof window !== 'undefined') {
+            (window as any).dPlayerInstance = null;
             (window as any).artPlayerInstance = null;
           }
         }
@@ -4951,14 +5296,14 @@ function PlayPageClient() {
       window.onerror = null;
       window.onunhandledrejection = null;
     };
-  }, []);
+  }, [performSaveProgress]);
 
   // 添加一个额外的useEffect来处理页面可见性变化
   useEffect(() => {
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         // 页面隐藏时保存播放进度
-        saveCurrentPlayProgress(true);
+        performSaveProgress();
       } else if (document.visibilityState === 'visible') {
         // 页面重新可见时，如果播放器存在则刷新状态
         if (artPlayerRef.current) {
@@ -4972,9 +5317,16 @@ function PlayPageClient() {
 
     // 监听页面卸载事件
     const handleBeforeUnload = () => {
+      // 页面卸载前先保存播放进度
+      performSaveProgress();
+
       // 确保在页面卸载前销毁播放器
       if (artPlayerRef.current) {
         try {
+          if (progressEnhancerRef.current) {
+            progressEnhancerRef.current.destroy();
+            progressEnhancerRef.current = null;
+          }
           if (artPlayerRef.current.video && artPlayerRef.current.video.hls) {
             artPlayerRef.current.video.hls.destroy();
           }
@@ -4984,10 +5336,8 @@ function PlayPageClient() {
         } finally {
           artPlayerRef.current = null;
           // 清理全局实例引用
-          if (
-            typeof window !== 'undefined' &&
-            (window as any).artPlayerInstance
-          ) {
+          if (typeof window !== 'undefined') {
+            (window as any).dPlayerInstance = null;
             (window as any).artPlayerInstance = null;
           }
         }
@@ -5000,7 +5350,7 @@ function PlayPageClient() {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('beforeunload', handleBeforeUnload);
     };
-  }, []);
+  }, [performSaveProgress]);
 
   if (!mounted || loading) {
     return (
@@ -5141,7 +5491,9 @@ function PlayPageClient() {
               <button
                 onClick={() =>
                   videoTitle
-                    ? router.push(`/search?q=${encodeURIComponent(videoTitle)}`)
+                    ? router.push(
+                        `/search?wd=${encodeURIComponent(videoTitle)}`
+                      )
                     : router.back()
                 }
                 className='w-full px-6 py-3 bg-gradient-to-r from-green-500 to-emerald-600 text-white rounded-xl font-medium hover:from-green-600 hover:to-emerald-700 transform hover:scale-105 transition-all duration-200 shadow-lg hover:shadow-xl'

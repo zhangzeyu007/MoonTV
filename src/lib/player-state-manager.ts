@@ -74,14 +74,38 @@ export class PlayerStateManager {
         throw new Error('播放器实例不存在');
       }
 
+      const video = player.video as HTMLVideoElement | undefined;
+      const currentUrl =
+        player.url || player.options?.video?.url || video?.src || '';
+      const currentTime =
+        typeof player.currentTime === 'number'
+          ? player.currentTime
+          : video?.currentTime || 0;
+      const currentVolume =
+        typeof player.volume === 'number'
+          ? player.volume
+          : video?.volume ?? 0.7;
+      const playbackRate =
+        typeof player.playbackRate === 'number'
+          ? player.playbackRate
+          : video?.playbackRate || 1;
+      const isPaused =
+        player.paused !== undefined
+          ? player.paused
+          : video
+          ? video.paused
+          : true;
+      const isMuted =
+        player.muted !== undefined ? player.muted : video ? video.muted : false;
+
       const state: PlayerState = {
         // 基本播放信息
-        videoUrl: player.url || '',
-        currentTime: player.currentTime || 0,
-        volume: player.volume ?? 0.7,
-        playbackRate: player.playbackRate || 1,
-        muted: player.muted || false,
-        paused: player.paused !== false,
+        videoUrl: currentUrl,
+        currentTime: currentTime,
+        volume: currentVolume,
+        playbackRate: playbackRate,
+        muted: isMuted,
+        paused: isPaused !== false,
 
         // 字幕信息
         subtitles: {
@@ -93,17 +117,20 @@ export class PlayerStateManager {
         quality: player.quality?.name || 'auto',
 
         // UI 状态
-        fullscreen: player.fullscreen || false,
+        fullscreen:
+          (typeof player.fullScreen?.isFullScreen === 'function'
+            ? player.fullScreen.isFullScreen('browser')
+            : player.fullscreen) || false,
         pip: player.pip || false,
         aspectRatio: player.aspectRatio || 'default',
         flip: player.flip || 'normal',
 
         // 自定义配置
         customConfig: {
-          autoplay: player.autoplay,
-          loop: player.loop,
-          screenshot: player.screenshot,
-          hotkey: player.hotkey,
+          autoplay: player.options?.autoplay ?? player.autoplay,
+          loop: player.options?.loop ?? player.loop,
+          screenshot: player.options?.screenshot ?? player.screenshot,
+          hotkey: player.options?.hotkey ?? player.hotkey,
         },
 
         // 时间戳
@@ -156,9 +183,17 @@ export class PlayerStateManager {
       console.log('开始恢复播放器状态...');
 
       // 1. 恢复视频 URL（如果不同）
-      if (state.videoUrl && player.url !== state.videoUrl) {
+      const currentUrl =
+        player.url || player.options?.video?.url || player.video?.src || '';
+      if (state.videoUrl && currentUrl !== state.videoUrl) {
         console.log('恢复视频 URL...');
-        player.switchUrl(state.videoUrl);
+        if (typeof player.switchVideo === 'function') {
+          player.switchVideo({ url: state.videoUrl });
+        } else if (typeof player.switchUrl === 'function') {
+          player.switchUrl(state.videoUrl);
+        } else if (player.video) {
+          player.video.src = state.videoUrl;
+        }
       }
 
       // 2. 等待视频加载
@@ -166,7 +201,13 @@ export class PlayerStateManager {
 
       // 3. 恢复播放时间
       if (state.currentTime > 0) {
-        player.currentTime = state.currentTime;
+        if (typeof player.seek === 'function') {
+          player.seek(state.currentTime);
+        } else if (player.video) {
+          player.video.currentTime = state.currentTime;
+        } else {
+          player.currentTime = state.currentTime;
+        }
         console.log(`✅ 已恢复播放时间: ${state.currentTime.toFixed(2)}秒`);
       }
 
@@ -176,19 +217,35 @@ export class PlayerStateManager {
         state.volume >= 0 &&
         state.volume <= 1
       ) {
-        player.volume = state.volume;
+        if (typeof player.volume === 'function') {
+          player.volume(state.volume, true, true);
+        } else if (player.video) {
+          player.video.volume = state.volume;
+        } else {
+          player.volume = state.volume;
+        }
         console.log(`✅ 已恢复音量: ${(state.volume * 100).toFixed(0)}%`);
       }
 
       // 5. 恢复播放速率
       if (state.playbackRate && state.playbackRate > 0) {
-        player.playbackRate = state.playbackRate;
+        if (typeof player.speed === 'function') {
+          player.speed(state.playbackRate);
+        } else if (player.video) {
+          player.video.playbackRate = state.playbackRate;
+        } else {
+          player.playbackRate = state.playbackRate;
+        }
         console.log(`✅ 已恢复播放速率: ${state.playbackRate}x`);
       }
 
       // 6. 恢复静音状态
       if (state.muted !== undefined) {
-        player.muted = state.muted;
+        if (player.video) {
+          player.video.muted = state.muted;
+        } else {
+          player.muted = state.muted;
+        }
         console.log(`✅ 已恢复静音状态: ${state.muted}`);
       }
 
@@ -196,7 +253,10 @@ export class PlayerStateManager {
       if (state.subtitles?.enabled && player.subtitle) {
         try {
           player.subtitle.show = true;
-          if (state.subtitles.track !== undefined) {
+          if (
+            state.subtitles.track !== undefined &&
+            typeof player.subtitle.switch === 'function'
+          ) {
             player.subtitle.switch(state.subtitles.track);
           }
           console.log('✅ 已恢复字幕设置');
@@ -206,9 +266,16 @@ export class PlayerStateManager {
       }
 
       // 8. 恢复全屏状态
-      if (state.fullscreen && player.fullscreen !== state.fullscreen) {
+      if (state.fullscreen) {
         try {
-          player.fullscreen = state.fullscreen;
+          if (
+            player.fullScreen &&
+            typeof player.fullScreen.request === 'function'
+          ) {
+            player.fullScreen.request('browser');
+          } else if (player.fullscreen !== state.fullscreen) {
+            player.fullscreen = state.fullscreen;
+          }
           console.log('✅ 已恢复全屏状态');
         } catch (e) {
           console.warn('恢复全屏状态失败:', e);
