@@ -110,10 +110,6 @@
     "AV20": {
       "api": "https://apiyutu.com/api.php/provide/vod",
       "name": "玉兔资源"
-    },
-    "AV21": {
-      "api": "https://lbapi9.com/api.php/provide/vod",
-      "name": "乐播资源"
     }
   }
 }
