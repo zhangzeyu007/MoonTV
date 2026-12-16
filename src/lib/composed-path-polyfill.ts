@@ -241,12 +241,23 @@ export function getEventPath(event: Event): EventTarget[] {
 }
 
 /**
+ * 幂等标记：防止重复初始化时包装器叠加
+ */
+const POLYFILL_MARKER = '__moontvComposedPathPolyfilled__';
+
+/**
  * 初始化全局 composedPath polyfill
  * 应该在应用启动时调用一次
  */
 export function initGlobalComposedPathPolyfill(): void {
   if (typeof Event === 'undefined' || typeof Event.prototype === 'undefined') {
     console.warn('Event API 不可用，无法初始化 composedPath polyfill');
+    return;
+  }
+
+  // 幂等保护：已初始化过则跳过，避免重复调用（如组件重新挂载）导致包装器叠加
+  if ((Event.prototype as any)[POLYFILL_MARKER]) {
+    console.log('ℹ️ composedPath polyfill 已初始化，跳过重复初始化');
     return;
   }
 
@@ -276,6 +287,7 @@ export function initGlobalComposedPathPolyfill(): void {
         enumerable: false,
         configurable: true,
       });
+      (Event.prototype as any)[POLYFILL_MARKER] = true;
       console.log('✅ 已增强 Event.prototype.composedPath 安全性');
     } catch (wrapError) {
       console.warn('无法包装 Event.prototype.composedPath 方法:', wrapError);
@@ -291,6 +303,7 @@ export function initGlobalComposedPathPolyfill(): void {
         enumerable: false,
         configurable: true,
       });
+      (Event.prototype as any)[POLYFILL_MARKER] = true;
       console.log('✅ 已添加 Event.prototype.composedPath polyfill');
     } catch (defineError) {
       console.warn(
