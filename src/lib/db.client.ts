@@ -64,6 +64,36 @@ const CACHE_PREFIX = 'moontv_cache_';
 const CACHE_VERSION = '1.0.0';
 const CACHE_EXPIRE_TIME = 60 * 60 * 1000; // 一小时缓存过期
 
+// ---- localStorage 播放记录内存镜像 ----
+// 播放页每 5 秒保存一次进度，原实现每次写入都全量 JSON.parse + JSON.stringify，
+// 记录累积后主线程成本持续上升。镜像方案将其降为"字符串一致性校验 + 单次序列化"；
+// 若 localStorage 被外部修改（如多标签页），原始串不一致时自动回退重新解析
+let playRecordsMirror: Record<string, PlayRecord> | null = null;
+let playRecordsMirrorRaw: string | null = null;
+
+/** 读取播放记录：镜像与 localStorage 一致时复用解析结果，避免重复 parse */
+function readPlayRecordsFromStorage(): Record<string, PlayRecord> {
+  const raw =
+    typeof localStorage !== 'undefined'
+      ? localStorage.getItem(PLAY_RECORDS_KEY)
+      : null;
+  if (playRecordsMirror && raw === playRecordsMirrorRaw) {
+    return playRecordsMirror;
+  }
+  const parsed: Record<string, PlayRecord> = raw ? JSON.parse(raw) : {};
+  playRecordsMirror = parsed;
+  playRecordsMirrorRaw = raw;
+  return parsed;
+}
+
+/** 写入播放记录：同步更新镜像并单次序列化落盘 */
+function writePlayRecordsToStorage(records: Record<string, PlayRecord>): void {
+  playRecordsMirror = records;
+  const raw = JSON.stringify(records);
+  playRecordsMirrorRaw = raw;
+  localStorage.setItem(PLAY_RECORDS_KEY, raw);
+}
+
 // ---- 环境变量 ----
 const STORAGE_TYPE = (() => {
   const raw =
@@ -432,9 +462,8 @@ export async function getAllPlayRecords(): Promise<Record<string, PlayRecord>> {
 
   // localstorage 模式
   try {
-    const raw = localStorage.getItem(PLAY_RECORDS_KEY);
-    if (!raw) return {};
-    return JSON.parse(raw) as Record<string, PlayRecord>;
+    // 借助内存镜像避免重复全量解析；返回浅副本，避免调用方误改镜像
+    return { ...readPlayRecordsFromStorage() };
   } catch (err) {
     console.error('读取播放记录失败:', err);
     return {};
@@ -494,9 +523,10 @@ export async function savePlayRecord(
   }
 
   try {
-    const allRecords = await getAllPlayRecords();
+    // 镜像命中时免解析，直接修改并单次序列化落盘
+    const allRecords = readPlayRecordsFromStorage();
     allRecords[key] = record;
-    localStorage.setItem(PLAY_RECORDS_KEY, JSON.stringify(allRecords));
+    writePlayRecordsToStorage(allRecords);
     window.dispatchEvent(
       new CustomEvent('playRecordsUpdated', {
         detail: allRecords,
@@ -555,9 +585,10 @@ export async function deletePlayRecord(
   }
 
   try {
-    const allRecords = await getAllPlayRecords();
+    // 镜像命中时免解析，直接修改并单次序列化落盘
+    const allRecords = readPlayRecordsFromStorage();
     delete allRecords[key];
-    localStorage.setItem(PLAY_RECORDS_KEY, JSON.stringify(allRecords));
+    writePlayRecordsToStorage(allRecords);
     window.dispatchEvent(
       new CustomEvent('playRecordsUpdated', {
         detail: allRecords,
@@ -1114,6 +1145,9 @@ export async function clearAllPlayRecords(): Promise<void> {
   // localStorage 模式
   if (typeof window === 'undefined') return;
   localStorage.removeItem(PLAY_RECORDS_KEY);
+  // 同步失效内存镜像，避免后续读取到陈旧数据
+  playRecordsMirror = {};
+  playRecordsMirrorRaw = null;
   window.dispatchEvent(
     new CustomEvent('playRecordsUpdated', {
       detail: {},

@@ -447,6 +447,10 @@ class PerformanceMonitor {
   private updateRealTimeMetrics(): void {
     if (!this.isMonitoring) return;
 
+    // 无订阅者时（如播放页无监控面板打开）跳过整个构造与推送流程，
+    // 避免空转产生无意义的对象分配；会话状态仍由 record* 方法维护
+    if (this.subscribers.length === 0) return;
+
     // 获取当前时间戳
     const now = Date.now();
 
@@ -588,11 +592,11 @@ class PerformanceMonitor {
 
   /**
    * 记录缓冲健康度
+   * 仅更新会话状态；实时指标由 1 秒轮询统一推送，
+   * 避免随 timeupdate 高频调用时立即构造指标对象
    */
   recordBufferHealth(health: number): void {
     this.currentRealTimeSession.bufferHealth = Math.max(0, Math.min(1, health));
-    // 立即更新实时指标
-    this.updateRealTimeMetrics();
   }
 
   /**

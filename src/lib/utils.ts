@@ -1,7 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any,no-console */
 
-import Hls from 'hls.js';
-
 /**
  * 获取图片代理 URL 设置
  */
@@ -397,6 +395,10 @@ export async function getVideoResolutionFromM3u8(
   pingTime: number; // 网络延迟（毫秒）
 }> {
   try {
+    // 按需加载 hls.js：避免静态导入使其进入首屏依赖图
+    const hlsMod = await import('hls.js');
+    const Hls = hlsMod.default || hlsMod;
+
     // 直接使用m3u8 URL作为视频源，避免CORS问题
     return new Promise((resolve, reject) => {
       const video = document.createElement('video');

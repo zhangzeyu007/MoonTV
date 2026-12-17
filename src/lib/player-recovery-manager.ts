@@ -282,11 +282,11 @@ export class PlayerRecoveryManager {
         container.removeChild(container.firstChild);
       }
 
-      // 3. 动态导入 DPlayer
+      // 3. 动态导入 DPlayer（真正的异步导入，避免同步 require
+      // 把 dplayer 拉进播放页的静态依赖图/首屏加载）
       let DPlayer: any = null;
       if (typeof window !== 'undefined') {
-        // eslint-disable-next-line @typescript-eslint/no-var-requires
-        const mod = require('dplayer');
+        const mod = await import('dplayer');
         DPlayer = mod.default || mod;
       }
 

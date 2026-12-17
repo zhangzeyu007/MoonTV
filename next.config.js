@@ -9,6 +9,14 @@ const nextConfig = {
   reactStrictMode: false,
   swcMinify: true,
 
+  compiler: {
+    // 生产构建剥离 console.log/info/debug 等调用，降低热路径日志开销
+    // 与 DevTools 打开时的对象序列化成本；保留 error/warn 便于线上排查
+    removeConsole: {
+      exclude: ['error', 'warn'],
+    },
+  },
+
   // Uncoment to add domain whitelist
   images: {
     unoptimized: true,
