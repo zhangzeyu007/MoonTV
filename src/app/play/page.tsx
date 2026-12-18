@@ -87,53 +87,10 @@ declare global {
 // 倍速选项（模块级常量，避免每次渲染重建）
 const speedOptions = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
 
-// 去广告：过滤 M3U8 内容中的 #EXT-X-DISCONTINUITY 行
-function filterAdsFromM3U8(m3u8Content: string): string {
-  if (!m3u8Content) return '';
-
-  const lines = m3u8Content.split('\n');
-  const filteredLines = [];
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (!line.includes('#EXT-X-DISCONTINUITY')) {
-      filteredLines.push(line);
-    }
-  }
-
-  return filteredLines.join('\n');
-}
-
-// 自定义 HLS loader：拦截 manifest/level 响应并过滤广告段。
-// 依赖 Hls 已加载，因此改为按需创建的工厂函数
-function createAdBlockingLoader() {
-  class CustomHlsJsLoader extends Hls.DefaultConfig.loader {
-    constructor(config: any) {
-      super(config);
-      const load = this.load.bind(this);
-      this.load = function (context: any, config: any, callbacks: any) {
-        if (
-          (context as any).type === 'manifest' ||
-          (context as any).type === 'level'
-        ) {
-          const onSuccess = callbacks.onSuccess;
-          callbacks.onSuccess = function (
-            response: any,
-            stats: any,
-            context: any
-          ) {
-            if (response.data && typeof response.data === 'string') {
-              response.data = filterAdsFromM3U8(response.data);
-            }
-            return onSuccess(response, stats, context, null);
-          };
-        }
-        load(context, config, callbacks);
-      };
-    }
-  }
-  return CustomHlsJsLoader;
-}
+// 去广告说明：不要通过删除 m3u8 中的 #EXT-X-DISCONTINUITY 标记来"去广告"。
+// 采集源常用 discontinuity 合法地拼接多段编码，删除标记会让 hls.js 把全流当作
+// 一条连续时间轴处理，导致解码错乱、缓冲空洞与规律性卡顿；且广告片段本身并
+// 不会被移除（原实现只删标记行、不删片段）。
 
 function PlayPageClient() {
   const router = useRouter();
@@ -329,19 +286,6 @@ function PlayPageClient() {
   // 收藏状态
   const [favorited, setFavorited] = useState(false);
 
-  // 去广告开关（从 localStorage 继承，默认 true）
-  const [blockAdEnabled] = useState<boolean>(() => {
-    if (typeof window !== 'undefined') {
-      const v = localStorage.getItem('enable_blockad');
-      if (v !== null) return v === 'true';
-    }
-    return true;
-  });
-  const blockAdEnabledRef = useRef(blockAdEnabled);
-  useEffect(() => {
-    blockAdEnabledRef.current = blockAdEnabled;
-  }, [blockAdEnabled]);
-
   // 视频基本信息
   const [videoTitle, setVideoTitle] = useState(searchParams.get('title') || '');
   const [videoYear, setVideoYear] = useState(searchParams.get('year') || '');
@@ -449,8 +393,24 @@ function PlayPageClient() {
 
   // 保存优选时的测速结果，避免EpisodeSelector重复测速
   const [precomputedVideoInfo, setPrecomputedVideoInfo] = useState<
-    Map<string, { quality: string; loadSpeed: string; pingTime: number }>
+    Map<
+      string,
+      {
+        quality: string;
+        loadSpeed: string;
+        pingTime: number;
+        hasError?: boolean;
+      }
+    >
   >(new Map());
+
+  // 源列表/测速结果的 ref 镜像：供自动切源等事件处理器实时读取，避免闭包过期
+  const availableSourcesRef = useRef<SearchResult[]>([]);
+  const precomputedVideoInfoRef = useRef(precomputedVideoInfo);
+  useEffect(() => {
+    availableSourcesRef.current = availableSources;
+    precomputedVideoInfoRef.current = precomputedVideoInfo;
+  }, [availableSources, precomputedVideoInfo]);
 
   // 折叠状态（仅在 lg 及以上屏幕有效）
   const [isEpisodeSelectorCollapsed, setIsEpisodeSelectorCollapsed] =
@@ -792,6 +752,12 @@ function PlayPageClient() {
   const hlsFatalRetryCountRef = useRef(0);
   // 整体重建互斥锁：防止 hls 致命错误与 video error 两条路径并发重建
   const rebuildLockRef = useRef(false);
+  // 自动切源预算：已被自动切走的源集合 + 本次会话自动切源次数
+  // （达到上限后停止自动切源，避免在多个劣质源之间循环切换）
+  const autoFailedSourceKeysRef = useRef<Set<string>>(new Set());
+  const autoFallbackCountRef = useRef(0);
+  // 下一集预取记录：记录已预取过的 manifest 地址，避免重复预取
+  const nextEpisodePrefetchRef = useRef<string | null>(null);
 
   // 播放器控制（全屏 / 倍速）；音量真值统一由 lastVolumeRef 维护（volumechange 监听同步）
   const [playbackRate, setPlaybackRate] = useState<number>(1);
@@ -1281,6 +1247,10 @@ function PlayPageClient() {
       sources.forEach((s) => s.remove());
       const sourceEl = document.createElement('source');
       sourceEl.src = url;
+      // 声明类型：不支持原生 HLS 的浏览器（如 Chrome）会直接跳过该 source，
+      // 避免发起一次必然失败的原生加载尝试与视频分片抢带宽；
+      // Safari/AirPlay 等原生 HLS 场景仍可正常使用
+      sourceEl.type = 'application/vnd.apple.mpegurl';
       video.appendChild(sourceEl);
     }
 
@@ -1508,8 +1478,6 @@ function PlayPageClient() {
         }
       }
 
-      console.log(detailData.source, detailData.id);
-
       setNeedPrefer(false);
       setCurrentSource(detailData.source);
       setCurrentId(detailData.id);
@@ -1653,13 +1621,20 @@ function PlayPageClient() {
     initFromHistory();
   }, [currentSource, currentId]);
 
-  // 处理换源
+  // 处理换源（autoFallback=true 表示由当前源网络劣化触发的自动切换）
   const handleSourceChange = async (
     newSource: string,
     newId: string,
-    newTitle: string
+    newTitle: string,
+    autoFallback = false
   ) => {
     try {
+      // 手动换源：重置自动切源预算与失败源记录；自动切换时保留
+      if (!autoFallback) {
+        autoFallbackCountRef.current = 0;
+        autoFailedSourceKeysRef.current.clear();
+      }
+
       // 显示换源加载状态
       setVideoLoadingStage('sourceChanging');
       setIsVideoLoading(true);
@@ -1727,6 +1702,52 @@ function PlayPageClient() {
       setError(err instanceof Error ? err.message : '换源失败');
     }
   };
+
+  // 最新的换源函数引用：自动切源等事件处理器经此获取最新函数，避免闭包过期
+  const handleSourceChangeRef = useRef(handleSourceChange);
+  useEffect(() => {
+    handleSourceChangeRef.current = handleSourceChange;
+  }, [handleSourceChange]);
+
+  // 自动切换备用源：当前源致命网络错误且重试耗尽时，按测速延迟从源列表中
+  // 选出最优的可用源原地切换（比等待用户手动换源恢复更快）。返回是否已发起切换。
+  function tryAutoFallbackSource(): boolean {
+    const MAX_AUTO_FALLBACK = 3;
+    if (autoFallbackCountRef.current >= MAX_AUTO_FALLBACK) return false;
+
+    const currentKey = `${currentSourceRef.current}-${currentIdRef.current}`;
+    autoFailedSourceKeysRef.current.add(currentKey);
+
+    const candidates = availableSourcesRef.current
+      .filter(
+        (s) =>
+          `${s.source}-${s.id}` !== currentKey &&
+          !autoFailedSourceKeysRef.current.has(`${s.source}-${s.id}`) &&
+          s.episodes &&
+          s.episodes.length > 0
+      )
+      .map((s) => {
+        const info = precomputedVideoInfoRef.current.get(`${s.source}-${s.id}`);
+        // 按测速延迟优先排序；无测速数据的源排在最后
+        const ping =
+          info && !info.hasError ? info.pingTime : Number.MAX_SAFE_INTEGER - 1;
+        return { source: s, ping };
+      })
+      .sort((a, b) => a.ping - b.ping);
+
+    const next = candidates[0]?.source;
+    if (!next) return false;
+
+    autoFallbackCountRef.current += 1;
+    notifyUser('当前播放源网络不佳，正在自动切换更快的播放源...', 'info');
+    handleSourceChangeRef.current(
+      next.source,
+      next.id,
+      next.title || videoTitleRef.current,
+      true
+    );
+    return true;
+  }
 
   // 一键测速所有源并按延迟选出最佳源
   const handleTestAllSources = useCallback(async () => {
@@ -2313,7 +2334,7 @@ function PlayPageClient() {
   // ---------------------------------------------------------------------------
   // HLS 实例创建与装配（唯一入口）
   // 初始加载、卡死检测"策略5"重初始化都走这里，确保 hls 实例始终带有
-  // 错误监听 / 健康监控 / 去广告 loader，杜绝裸 Hls 实例导致的错误静默。
+  // 错误监听 / 健康监控，杜绝裸 Hls 实例导致的错误静默。
   // ---------------------------------------------------------------------------
   function createAndAttachHls(
     video: HTMLVideoElement,
@@ -2363,11 +2384,15 @@ function PlayPageClient() {
 
       startLevel: startLevel ?? -1,
 
+      // 按播放器显示尺寸封顶可用档位（选高度≥播放器的最低档，全屏自动放开）：
+      // 避免小尺寸播放器拉取超规格分片浪费带宽，弱网下显著降卡顿
+      capLevelToPlayerSize: true,
+
       /* 缓冲/内存相关 - 优化配置 */
       maxBufferLength: 60, // 前向缓冲 60 秒，提供更流畅的播放体验
       backBufferLength: 30, // 后向缓冲收敛到 30 秒，平衡回看体验与内存占用
       maxBufferSize: 60 * 1000 * 1000, // 60MB，降低低端设备内存压力
-      maxMaxBufferLength: 300, // 最大缓冲长度上限 5 分钟
+      maxMaxBufferLength: 90, // 缓冲硬上限 90 秒：原 300 秒在弱网/低码率下会缓冲过多数据，低端设备内存飙升反而更卡
 
       /* 网络和超时配置 - 针对不稳定网络优化 */
       fragLoadingTimeOut: 30000, // 片段加载超时时间增加到30秒
@@ -2385,19 +2410,11 @@ function PlayPageClient() {
       fragLoadingRetryDelay: 1000, // 片段加载重试延迟增加到1秒
       manifestLoadingRetryDelay: 1500, // manifest加载重试延迟增加到1.5秒
       levelLoadingRetryDelay: 1500, // 级别加载重试延迟增加到1.5秒
-
-      /* 自定义loader */
-      loader: blockAdEnabledRef.current
-        ? createAdBlockingLoader()
-        : Hls.DefaultConfig.loader,
     });
 
-    // 立即挂载 HLS，避免浏览器原生加载 m3u8 触发 error 事件
-    hls.loadSource(sourceUrl);
-    hls.attachMedia(video);
-    video.hls = hls;
-
-    // 按当前网络质量初始化缓冲档位（此后由 timeupdate 处理器作为唯一调整者）
+    // 按当前网络质量初始化缓冲档位：必须在 loadSource/attachMedia 之前完成，
+    // 确保首次 manifest 加载与缓冲决策即采用正确档位
+    //（此后由 timeupdate 处理器作为唯一调整者）
     const initialQuality = networkQualityRef.current;
     if (initialQuality === 'excellent') {
       hls.config.maxBufferLength = 90;
@@ -2410,13 +2427,16 @@ function PlayPageClient() {
       hls.config.maxBufferSize = 30 * 1000 * 1000;
     }
 
+    // 立即挂载 HLS，避免浏览器原生加载 m3u8 触发 error 事件
+    hls.loadSource(sourceUrl);
+    hls.attachMedia(video);
+    video.hls = hls;
+
     const maxRetries = 3; // 减少重试次数，避免过度干预
 
     // 检测浏览器类型
     const isSafari = isSafariBrowser();
     const isWebKit = isWebKitBrowser();
-
-    console.log(`浏览器检测: Safari=${isSafari}, WebKit=${isWebKit}`);
 
     hls.on(Hls.Events.ERROR, function (event: any, data: any) {
       console.error('HLS Error:', event, data);
@@ -2466,7 +2486,7 @@ function PlayPageClient() {
           case Hls.ErrorTypes.NETWORK_ERROR:
             errorType = '网络连接错误';
             errorMessage = '无法连接到视频服务器';
-            errorSuggestion = '请检查网络连接，正在尝试切换备用源...';
+            errorSuggestion = '网络不稳定，将自动重试，必要时切换备用源...';
             break;
           case Hls.ErrorTypes.MEDIA_ERROR:
             errorType = '媒体解码错误';
@@ -2510,63 +2530,16 @@ function PlayPageClient() {
         suggestion: errorSuggestion,
       });
 
-      // 处理非致命错误 - 增强的错误处理
+      // 处理非致命错误：hls.js 已按配置（fragLoadingMaxRetry /
+      // manifestLoadingMaxRetry / levelLoadingMaxRetry）在内部自动重试恢复。
+      // 此前在外层另起 startLoad/recoverMediaError 会与内部重试打架——重复下载、
+      // 打断进行中的请求，弱网下反而加重卡顿。恢复交由 hls.js 自行处理，这里仅记录。
       if (!data.fatal) {
-        switch (data.type) {
-          case Hls.ErrorTypes.NETWORK_ERROR:
-            console.log('网络错误详情:', data.details);
-            if (data.details === 'fragLoadTimeOut') {
-              console.log('片段加载超时，尝试重新加载...');
-              // 增加延迟重试，避免频繁重试
-              setTimeout(() => {
-                try {
-                  hls.startLoad();
-                } catch (error) {
-                  console.error('重新加载失败:', error);
-                }
-              }, 2000);
-            } else if (data.details === 'fragLoadError') {
-              console.log('片段加载错误，尝试恢复...');
-              setTimeout(() => {
-                try {
-                  hls.startLoad();
-                } catch (error) {
-                  console.error('恢复失败:', error);
-                }
-              }, 1500);
-            } else {
-              console.log('其他网络错误，尝试恢复...');
-              setTimeout(() => {
-                try {
-                  hls.startLoad();
-                } catch (error) {
-                  console.error('网络恢复失败:', error);
-                }
-              }, 1000);
-            }
-            break;
-          case Hls.ErrorTypes.MEDIA_ERROR:
-            console.log('媒体错误，尝试恢复...');
-            try {
-              hls.recoverMediaError();
-            } catch (error) {
-              console.error('媒体错误恢复失败:', error);
-            }
-            break;
-          case Hls.ErrorTypes.MUX_ERROR:
-            console.log('多路复用错误，尝试重新加载...');
-            setTimeout(() => {
-              try {
-                hls.startLoad();
-              } catch (error) {
-                console.error('重新加载失败:', error);
-              }
-            }, 3000);
-            break;
-          default:
-            console.log('非致命错误，继续播放...');
-            break;
-        }
+        console.log(
+          '非致命错误，交由 hls.js 内部重试:',
+          data.type,
+          data.details
+        );
         return;
       }
 
@@ -2579,6 +2552,23 @@ function PlayPageClient() {
           data.type,
           data.details
         );
+
+        // 重试预算：Safari/WebKit 外部重试 2 次，其他浏览器 maxRetries 次
+        const retryBudgetExhausted =
+          errorRetryCount > (isSafari || isWebKit ? 2 : maxRetries);
+        // hls 被判定不可恢复（直接销毁且未安排任何重试）时置位
+        let unrecoverable = false;
+
+        // 网络类致命错误 + 重试预算耗尽：优先自动切换备用源
+        //（比重建播放器恢复更便宜、更快）；没有可切换的备用源时
+        // 再落入下方的重试/重建/失败提示流程
+        if (
+          data.type === Hls.ErrorTypes.NETWORK_ERROR &&
+          retryBudgetExhausted &&
+          tryAutoFallbackSource()
+        ) {
+          return;
+        }
 
         // Safari浏览器：智能错误处理策略
         if (isSafari) {
@@ -2665,6 +2655,7 @@ function PlayPageClient() {
               default:
                 console.log('WebKit: 无法恢复的致命错误');
                 hls.destroy();
+                unrecoverable = true;
                 break;
             }
           } else {
@@ -2702,6 +2693,7 @@ function PlayPageClient() {
               default:
                 console.log('其他浏览器: 无法恢复的致命错误');
                 hls.destroy();
+                unrecoverable = true;
                 break;
             }
           } else {
@@ -2718,9 +2710,11 @@ function PlayPageClient() {
           }
         }
 
-        // 检查是否需要重建播放器（在所有错误处理后）：
-        // 统一走 schedulePlayerRebuild，复用 customHls + 完整监听装配
-        if (data.fatal) {
+        // 仅在重试预算耗尽或 hls 被判定不可恢复时才重建播放器：重试窗口内
+        // 上方浏览器分支已安排 startLoad/recoverMediaError，再并发重建会让
+        // 两条恢复路径互相打断，反而造成卡顿。统一走 schedulePlayerRebuild，
+        // 复用 customHls + 完整监听装配。
+        if (retryBudgetExhausted || unrecoverable) {
           schedulePlayerRebuild();
         }
       }
@@ -3078,7 +3072,7 @@ function PlayPageClient() {
 
   // 创建（或整体重建）播放器实例：唯一的销毁+创建+监听装配入口。
   // 首次加载、自动恢复重建都调用此函数，保证新实例始终带有
-  // customHls + 去广告 loader + 全部事件监听，不会出现"僵尸播放器"。
+  // customHls + 全部事件监听，不会出现"僵尸播放器"。
   function buildPlayer(sourceUrl: string) {
     // 源头校验：无效播放地址直接拦截，不依赖全局错误兜底
     if (typeof sourceUrl !== 'string' || !sourceUrl) {
@@ -3175,7 +3169,7 @@ function PlayPageClient() {
         pic: videoCoverRef.current,
         type: 'customHls',
         customType: {
-          // 统一走 createAndAttachHls：hls 实例自带错误监听与去广告 loader
+          // 统一走 createAndAttachHls：hls 实例自带错误监听与健康监控
           customHls: (video: HTMLVideoElement) => {
             createAndAttachHls(video, sourceUrl);
           },
@@ -3445,8 +3439,10 @@ function PlayPageClient() {
           return;
         }
 
-        // 周期性进度保存（低频，独立于监控逻辑）
-        let interval = 5000;
+        // 周期性进度保存（低频，独立于监控逻辑）；播放期间降低写请求频率，
+        // 避免弱网下与视频分片抢带宽（存储层已有乐观更新 + keepalive，
+        // 页面卸载场景不会丢进度，无需更激进的频率）
+        let interval = 10000;
         if (process.env.NEXT_PUBLIC_STORAGE_TYPE === 'd1') {
           interval = 10000;
         }
@@ -3519,6 +3515,34 @@ function PlayPageClient() {
           performanceMonitor.recordBufferHealth(bufferHealth);
         }
 
+        // 预取下一集：播放末段 30 秒时提前拉取下一集 manifest，预热 DNS/TLS
+        // 连接与 CDN 边缘缓存，让切集更快起播。只拉 manifest（小文件）不拉
+        // 分片，避免与当前播放抢带宽；卡死中（网络已差）不预取
+        const nextEpisodeUrl =
+          duration > 0 && duration - currentTime < 30
+            ? detailRef.current?.episodes?.[currentEpisodeIndexRef.current + 1]
+            : undefined;
+        if (
+          nextEpisodeUrl &&
+          nextEpisodePrefetchRef.current !== nextEpisodeUrl &&
+          stuckCountRef.current === 0
+        ) {
+          nextEpisodePrefetchRef.current = nextEpisodeUrl;
+          const prefetchController = new AbortController();
+          const prefetchTimeout = setTimeout(
+            () => prefetchController.abort(),
+            8000
+          );
+          fetch(nextEpisodeUrl, {
+            mode: 'cors',
+            signal: prefetchController.signal,
+          })
+            .catch(() => {
+              /* 预取失败不影响播放，切集时仍会正常拉取 */
+            })
+            .finally(() => clearTimeout(prefetchTimeout));
+        }
+
         // 动态调整缓冲策略（节流为最多每 5 秒一次，避免频繁修改 hls 配置）
         if (now - lastBufferAdjustTsRef.current >= 5000) {
           lastBufferAdjustTsRef.current = now;
@@ -3526,11 +3550,42 @@ function PlayPageClient() {
           if (player?.video?.hls) {
             const hls = player.video.hls;
 
+            // 网络质量判定：优先采用 hls.js 自身的带宽估算（反映视频分片
+            // CDN 的真实吞吐），无估算时退回对自家服务器的探测质量。
+            // 原实现只用 /api/server-config 的探测延迟，与视频源 CDN 无关，
+            // 容易误判（自家服务器快 ≠ 分片下载快）
+            let quality: 'excellent' | 'good' | 'fair' | 'poor' =
+              networkQualityRef.current;
+            const bandwidth = hls.bandwidthEstimate; // bits/s
+            const levelIndex =
+              hls.currentLevel >= 0 ? hls.currentLevel : hls.nextAutoLevel;
+            const levelBitrate = hls.levels?.[levelIndex]?.bitrate ?? 0;
+            if (bandwidth > 0 && levelBitrate > 0) {
+              // 带宽相对当前档位码率的余量倍数
+              const ratio = bandwidth / levelBitrate;
+              quality =
+                ratio >= 8
+                  ? 'excellent'
+                  : ratio >= 3
+                  ? 'good'
+                  : ratio >= 1.5
+                  ? 'fair'
+                  : 'poor';
+
+              // 带宽已逼近/低于当前档位码率（ABR 尚未降档）时，把下一分片
+              // 向下降一档：nextAutoLevel 是一次性强制，分片加载完成后 hls.js
+              // 自动恢复自选，网络好转即自然回升；无持久状态，
+              // 也不与 capLevelToPlayerSize 的尺寸封顶冲突
+              if (ratio < 1.2 && levelIndex > 0) {
+                hls.nextAutoLevel = levelIndex - 1;
+              }
+            }
+
             // 如果前方缓冲不足且总缓冲较少，增加缓冲长度
             if (bufferedAhead < 10 && totalBuffered < 30) {
               // 根据网络质量调整增加幅度
               let increaseAmount = 5;
-              switch (networkQualityRef.current) {
+              switch (quality) {
                 case 'excellent':
                   increaseAmount = 15;
                   break;
@@ -3553,7 +3608,7 @@ function PlayPageClient() {
             else if (bufferedAhead > 30 && totalBuffered > 60) {
               // 根据网络质量调整减少幅度
               let decreaseAmount = 5;
-              switch (networkQualityRef.current) {
+              switch (quality) {
                 case 'excellent':
                   decreaseAmount = 5;
                   break;
@@ -3789,13 +3844,6 @@ function PlayPageClient() {
 
     // 播放器实例（重新）创建完成：递增代数，驱动 PiP 监听等 effect 重新绑定新实例
     setPlayerGeneration((n) => n + 1);
-
-    // 输出优化状态信息
-    console.log('🚀 播放器稳定性优化已启用：');
-    console.log('  ✅ composedPath兼容性增强');
-    console.log('  ✅ 网络状态智能监控');
-    console.log('  ✅ 播放卡死智能恢复');
-    console.log('  ✅ 事件安全性加固');
   }
 
   // ---------------------------------------------------------------------------
@@ -3824,8 +3872,6 @@ function PlayPageClient() {
       setError(`选集索引无效，当前共 ${totalEpisodes} 集`);
       return;
     }
-
-    console.log(videoUrl);
 
     // 分支 1：播放器已存在且播放地址未变，无需任何操作
     if (artPlayerRef.current && loadedUrlRef.current === videoUrl) {
@@ -3859,14 +3905,7 @@ function PlayPageClient() {
     } finally {
       // 错误处理器由全局系统管理，无需恢复
     }
-  }, [
-    libsLoaded,
-    videoUrl,
-    loading,
-    blockAdEnabled,
-    detail,
-    currentEpisodeIndex,
-  ]);
+  }, [libsLoaded, videoUrl, loading, detail, currentEpisodeIndex]);
 
   // 当组件卸载时清理定时器和恢复原始处理器
   useEffect(() => {

@@ -12,6 +12,7 @@ export interface FastTestResult {
   originalUrl?: string; // 原始URL（如果经过CDN优化）
   available: boolean;
   pingTime: number;
+  downloadSpeed?: number; // 实测下载吞吐 KB/s（未测出时为 undefined）
   quality?: string;
   loadSpeed?: string;
   score: number;
@@ -51,6 +52,9 @@ const DEFAULT_CONFIG: SourceTestConfig = {
   enableAdaptiveTimeout: true,
   enableDynamicConcurrency: true,
 };
+
+// 吞吐探测阶段（playlist 解析 + 首分片探测）的总预算，毫秒
+const PROBE_BUDGET_MS = 2000;
 
 class FastSourceTester {
   private config: SourceTestConfig;
@@ -242,10 +246,13 @@ class FastSourceTester {
 
   /**
    * 快速测试单个源（集成CDN优化）
+   * @param deepProbe 是否实际下载数据测吞吐（m3u8 会额外探测首分片）；
+   *                  关闭时仅测 TTFB，用于对启动耗时敏感的 ultra-fast 路径
    */
   async quickTestSource(
     url: string,
-    enableCDNOptimization = true
+    enableCDNOptimization = true,
+    deepProbe = true
   ): Promise<FastTestResult> {
     const cacheKey = this.getCacheKey(url);
 
@@ -303,25 +310,34 @@ class FastSourceTester {
       );
 
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), adaptiveTimeout);
+      let timeoutId = setTimeout(() => controller.abort(), adaptiveTimeout);
 
+      // 用 GET + Range 代替 HEAD：HEAD 只能测到 playlist 的 TTFB，反映不了
+      // 分片 CDN 的真实下载带宽（"测速快、播放卡"的根因）
       const response = await fetch(testUrl, {
-        method: 'HEAD',
+        method: 'GET',
         mode: 'cors',
         signal: controller.signal,
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0.1 Safari/605.1.15',
-          Accept: '*/*',
-          Referer: window.location.origin,
-        },
+        headers: this.buildRequestHeaders({ Range: 'bytes=0-262143' }),
       });
 
       clearTimeout(timeoutId);
       const pingTime = performance.now() - startTime;
 
+      // 实际下载数据测吞吐；m3u8 会进一步探测首分片的真实 CDN 速度。
+      // 切换到探测预算超时：abort 会同时终止进行中的 body 读取与附加请求
+      timeoutId = setTimeout(() => controller.abort(), PROBE_BUDGET_MS);
+      const downloadSpeed = deepProbe
+        ? await this.measureDownloadSpeed(response, controller.signal)
+        : undefined;
+      clearTimeout(timeoutId);
+
       // 计算综合评分，包含CDN优化权重
-      let score = this.calculateQuickScore(response.ok, pingTime);
+      let score = this.calculateQuickScore(
+        response.ok,
+        pingTime,
+        downloadSpeed
+      );
 
       if (cdnOptimized && cdnInfo) {
         // CDN优化加分
@@ -334,6 +350,9 @@ class FastSourceTester {
         originalUrl: url, // 保存原始URL
         available: response.ok,
         pingTime: Math.round(pingTime),
+        downloadSpeed,
+        loadSpeed:
+          downloadSpeed !== undefined ? `${downloadSpeed} KB/s` : undefined,
         score,
         testTime: Date.now(),
         cdnOptimized,
@@ -375,7 +394,8 @@ class FastSourceTester {
    */
   async batchQuickTest(
     urls: string[],
-    enableCDNOptimization = true
+    enableCDNOptimization = true,
+    deepProbe = true
   ): Promise<FastTestResult[]> {
     if (urls.length === 0) return [];
 
@@ -444,7 +464,11 @@ class FastSourceTester {
     for (const chunk of chunks) {
       const promises = chunk.urls.map(async (url, index) => {
         const originalUrl = chunk.originalUrls[index];
-        const result = await this.quickTestSource(originalUrl, false); // 避免重复优化
+        const result = await this.quickTestSource(
+          originalUrl,
+          false,
+          deepProbe
+        ); // 避免重复优化
 
         // 如果使用了CDN优化，更新结果信息
         if (cdnOptimizationMap.has(url)) {
@@ -510,9 +534,150 @@ class FastSourceTester {
   }
 
   /**
+   * 构造请求头（携带 Referer/UA 等常见防盗链头）
+   */
+  private buildRequestHeaders(
+    extra: Record<string, string> = {}
+  ): Record<string, string> {
+    return {
+      'User-Agent':
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0.1 Safari/605.1.15',
+      Accept: '*/*',
+      Referer: window.location.origin,
+      ...extra,
+    };
+  }
+
+  /**
+   * 实际下载数据测吞吐（KB/s），无法测出时返回 undefined。
+   * - 直接文件（mp4/ts 等）：读取响应体计算速率；
+   * - m3u8：解析首个分片（master playlist 先经过一层 variant playlist），
+   *   再 Range 拉取分片测量——分片 CDN 的速度才是真正影响播放流畅度的指标，
+   *   playlist 的 TTFB 不能代表它。
+   * 外部 signal 控制总预算（PROBE_BUDGET_MS），超时后按已下载字节计算速率，
+   * 速率越低说明网络越差。
+   */
+  private async measureDownloadSpeed(
+    response: Response,
+    signal: AbortSignal
+  ): Promise<number | undefined> {
+    const PROBE_BYTES = 128 * 1024; // 单次探测最多下载 128KB
+
+    // 读取流直到探测上限或预算耗尽，返回下载速率（KB/s）
+    const readRate = async (
+      body: ReadableStream<Uint8Array> | null
+    ): Promise<number | undefined> => {
+      if (!body) return undefined;
+      const reader = body.getReader();
+      const start = performance.now();
+      let bytes = 0;
+      try {
+        while (bytes < PROBE_BYTES) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          bytes += value?.byteLength ?? 0;
+        }
+      } catch {
+        // 预算超时 abort：按已下载字节计算速率
+      } finally {
+        try {
+          await reader.cancel();
+        } catch {
+          /* 忽略 */
+        }
+      }
+      const elapsed = performance.now() - start;
+      if (bytes <= 0 || elapsed <= 1) return undefined;
+      return Math.round((bytes / 1024 / elapsed) * 1000);
+    };
+
+    try {
+      const contentType = response.headers.get('content-type') || '';
+      const finalUrl = response.url || '';
+      const isPlaylist =
+        contentType.includes('mpegurl') || /\.m3u8($|\?)/i.test(finalUrl);
+
+      // 直接文件：读 body 测速
+      if (!isPlaylist) {
+        return await readRate(response.body);
+      }
+
+      // playlist：解析首个分片地址；master playlist 先取一层 variant playlist
+      const playlistText = await response.text();
+      if (!playlistText.trim().startsWith('#EXTM3U')) return undefined;
+
+      let segmentUrl: string | undefined;
+      if (playlistText.includes('#EXT-X-STREAM-INF')) {
+        const variantUrl = this.extractFirstUri(
+          playlistText,
+          finalUrl,
+          '#EXT-X-STREAM-INF'
+        );
+        if (!variantUrl) return undefined;
+        const variantRes = await fetch(variantUrl, {
+          method: 'GET',
+          mode: 'cors',
+          signal,
+          headers: this.buildRequestHeaders(),
+        });
+        if (!variantRes.ok) return undefined;
+        segmentUrl = this.extractFirstUri(await variantRes.text(), variantUrl);
+      } else {
+        segmentUrl = this.extractFirstUri(playlistText, finalUrl);
+      }
+      if (!segmentUrl) return undefined;
+
+      // Range 拉取首分片，测量真实分片 CDN 吞吐
+      const segRes = await fetch(segmentUrl, {
+        method: 'GET',
+        mode: 'cors',
+        signal,
+        headers: this.buildRequestHeaders({
+          Range: `bytes=0-${PROBE_BYTES - 1}`,
+        }),
+      });
+      if (!segRes.ok) return undefined;
+      return await readRate(segRes.body);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * 从 m3u8 提取第一个 URI（非注释行）并解析为绝对地址。
+   * afterTag 指定时只查找该标签出现之后的行（master playlist 定位 variant 地址用）
+   */
+  private extractFirstUri(
+    playlist: string,
+    baseUrl: string,
+    afterTag?: string
+  ): string | undefined {
+    let seenTag = !afterTag;
+    for (const rawLine of playlist.split('\n')) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      if (line.startsWith('#')) {
+        if (afterTag && line.includes(afterTag)) seenTag = true;
+        continue;
+      }
+      if (!seenTag) continue;
+      try {
+        return new URL(line, baseUrl).toString();
+      } catch {
+        return undefined;
+      }
+    }
+    return undefined;
+  }
+
+  /**
    * 计算快速评分
    */
-  private calculateQuickScore(available: boolean, pingTime: number): number {
+  private calculateQuickScore(
+    available: boolean,
+    pingTime: number,
+    downloadSpeed?: number
+  ): number {
     if (!available) return 0;
 
     // 基于延迟的评分 (0-100)
@@ -520,6 +685,13 @@ class FastSourceTester {
     if (pingTime > 1000) score = 60;
     else if (pingTime > 500) score = 80;
     else if (pingTime > 200) score = 90;
+
+    // 吞吐惩罚：带宽撑不起常见码率时直接压低评分，
+    // 避免选中"playlist 响应快但分片下载慢"的源
+    if (downloadSpeed !== undefined) {
+      if (downloadSpeed < 128) score = Math.min(score, 40); // < 1 Mbps
+      else if (downloadSpeed < 512) score = Math.min(score, 75); // < 4 Mbps
+    }
 
     return score;
   }
@@ -631,8 +803,8 @@ export async function ultraFastSourceSelect(
   const testSources = sources.slice(0, 3);
   const urls = testSources.map((s) => s.episodeUrl);
 
-  // 并发快速测试
-  const testResults = await fastSourceTester.batchQuickTest(urls);
+  // 并发快速测试（跳过吞吐探测，保留"超快速"的起播耗时体验）
+  const testResults = await fastSourceTester.batchQuickTest(urls, true, false);
 
   // 找到第一个可用的源
   for (const result of testResults) {
